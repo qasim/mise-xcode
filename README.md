@@ -129,7 +129,7 @@ Platforms and components added later need `mise install --force xcode`.
 
 ## Troubleshooting
 
-### ```Could not find Xcode <version> (<build>) within the search path <search path>.```
+### ```Could not find Xcode <version> (<build>) within the search path `<search path>`.```
 
 The plugin was not able to find a valid Xcode installation for the provided version.
 
@@ -143,6 +143,6 @@ According to the plugin, this Xcode version doesn't exist at all.
 
 Double check that the Xcode version you're trying to use is listed in [qasim/Xcode](https://github.com/qasim/Xcode/blob/main/releases.json).
 
-### ```Failed to download Xcode <version> (<build>): xcodes needs to sign in to your Apple ID, and it can't ask you for it here.```
+### ```Failed to download Xcode <version> (<build>): `xcodes` needs to sign in to your Apple ID, and it can't ask you for it here.```
 
 See [Signing in](#signing-in).
