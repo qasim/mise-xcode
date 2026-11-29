@@ -143,6 +143,6 @@ According to the plugin, this Xcode version doesn't exist at all.
 
 Double check that the Xcode version you're trying to use is listed in [qasim/Xcode](https://github.com/qasim/Xcode/blob/main/releases.json).
 
-### ```Failed to download Xcode <version> (<build>): `xcodes` needs to sign in to your Apple ID, and it can't ask you for it here.```
+### ```Failed to download Xcode <version> (<build>): `xcodes` needs to sign in to your Apple ID.```
 
 See [Signing in](#signing-in).

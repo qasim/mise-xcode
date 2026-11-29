@@ -188,7 +188,7 @@ test("explains how to sign in when xcodes needs it and no one can answer", funct
     function()
       world:hook("PreInstall", { version = "27.2.0" })
     end,
-    "Failed to download Xcode 27.2.0 (27B52): `xcodes` needs to sign in to your Apple ID, and it can't ask you for it here.\nTo sign in, either:\n- run `mise install` in an interactive terminal, or\n- set `XCODES_USERNAME` and `XCODES_PASSWORD`, or\n- set `FASTLANE_SESSION` to a session from `fastlane spaceauth`."
+    "Failed to download Xcode 27.2.0 (27B52): `xcodes` needs to sign in to your Apple ID.\nTo sign in, either:\n- run `mise install` in an interactive terminal, or\n- set `XCODES_USERNAME` and `XCODES_PASSWORD`, or\n- set `FASTLANE_SESSION` to a session from `fastlane spaceauth`."
   )
 end)
 

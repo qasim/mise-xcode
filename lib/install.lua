@@ -227,7 +227,7 @@ local function download_with_xcodes(xcodes_path, version, build, directory, step
         .. version
         .. " ("
         .. build
-        .. "): `xcodes` needs to sign in to your Apple ID, and it can't ask you for it here."
+        .. "): `xcodes` needs to sign in to your Apple ID."
         .. "\nTo sign in, either:"
         .. "\n- run `mise install` in an interactive terminal, or"
         .. "\n- set `XCODES_USERNAME` and `XCODES_PASSWORD`, or"
