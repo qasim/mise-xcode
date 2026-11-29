@@ -3,31 +3,34 @@
 A mise plugin, written in Lua, that selects Xcode versions and installs missing ones with xcodes. mise runs plugins on Lua 5.1, so the code and its tests stay within Lua 5.1.
 
 - `hooks/`: the entry points mise calls, such as `PreInstall` and `EnvKeys`.
-- `lib/`: the plugin's modules. `xcode.lua` finds and selects Xcodes, `install.lua` downloads and sets them up.
-- `tests/`: the tests, run with `mise run test`.
+- `lib/`: `xcode.lua` finds and selects Xcode, `install.lua` downloads and sets it up.
+- `tests/`: run with `mise run test`.
 
 Before calling a change done, run `mise run test` and `mise run lint`, and both must pass.
 
-mise's `http` functions pause the plugin while a request runs, and Lua 5.1 can't pause inside `pcall`. Call them outside `pcall`, and only wrap what comes after, such as decoding. The fake Mac behaves the same way, so tests catch it.
+mise's `http` functions can't run inside `pcall` in Lua 5.1. Call them outside it, and wrap only what comes after, such as decoding. The fake Mac behaves the same way, so tests catch it.
 
 ## Tests
 
-Tests prove what the plugin does for the people using it, so they keep passing when the code is reorganized and fail when its behavior breaks.
+Tests check what people using the plugin can see: what a hook returns, what it prints, the commands it runs, and its errors. They keep passing when the code is reorganized and fail when that behavior breaks.
 
-Before adding a test, answer three questions. If any has no good answer, don't add it.
+- Run hooks the way mise does, with `world:hook("PreInstall", ctx)`. Don't test private helpers. Rules that read best as a table of examples, such as the ways a version can be written, can be tested through the module function that holds them.
+- `tests/support/mac.lua` fakes mise's modules and the Mac behind them, and fails on commands it doesn't know. When the plugin needs a new command, model what it does on a real Mac. Never add a hook, flag or export just so a test can reach it.
+- Write expected values by hand from the requirement, never copied from the code's output.
+- Add a test only when it catches a credible mistake the existing tests miss.
+- A bug fix starts with a test that fails for that bug. If no practical test can show it, say how the fix was checked instead.
+- Check that a new test can fail: break the behavior it protects, watch it fail, then restore the code.
+- No real network, downloads, timers or sleeps.
 
-1. What behavior does it protect? Something a user or another program can observe: what a hook returns, what it prints, the commands it runs on the Mac, an error message.
-2. What credible mistake would make it fail?
-3. Why do the existing tests miss that mistake?
+Downloading a real Xcode and signing in to Apple aren't tested here, since they need an Apple ID. The fake Mac covers how the plugin drives them.
 
-How tests are written:
+## Writing
 
-- **Through the hooks.** Run a hook the way mise does, with `world:hook("PreInstall", ctx)`, and check what comes out. Don't test private helpers. Rules that are easiest to check with a table of examples, such as the ways a version can be written, can be tested through the module function that holds them.
-- **Against the fake Mac.** `tests/support/mac.lua` replaces mise's modules and the Mac behind them with a world the test describes: which Xcodes are installed, what xcodes lists, whether someone can answer prompts. It records what the plugin does to the Mac and what it prints, as a transcript. Only mise's modules and the few Lua functions that reach the Mac, such as `print` and `io.popen`, are faked. Never add a hook, flag or export to the plugin just so a test can reach it.
-- **Expected values come from the requirement**, written out by hand, never computed by the code under test or copied from its output.
-- **A new command gets modeled.** The fake Mac fails on commands it doesn't know. When the plugin needs a new one, teach the fake Mac what it does on a real Mac.
-- **A bug fix starts with a test that fails** for the reason the bug describes. Then fix the code and watch it pass. If no practical test can show the bug, say so, and describe how the fix was checked instead.
-- **Check that a new test can fail.** Break the behavior it protects and watch it fail, then restore the code.
-- **Keep tests fast and certain.** No real network, downloads, timers or sleeps.
+The plugin's messages and the README are read by people and agents alike, and what serves one serves the other: plain, short and exact.
 
-What isn't tested here: downloading real Xcode archives and Apple sign-in, which need an Apple ID and gigabytes. The fake Mac covers how the plugin drives them.
+- Say what to do, not how the plugin works inside, and don't claim more than we know. "Should" and "may" are often right.
+- An error says what went wrong, such as "Failed to download Xcode 27.2.0 (27B52) with `xcodes`.", then what to do on the next line. Name Xcode as version and build, and put commands, options and paths in backticks.
+- Messages don't use contractions. The README does.
+- Never write "Xcodes", which reads as the xcodes tool. Don't start a sentence with a lowercase name such as mise or xcodes.
+- Keep "platforms" and "components" for those options.
+- When a message changes, update its tests, and its heading in the README's Troubleshooting, which quotes errors exactly.

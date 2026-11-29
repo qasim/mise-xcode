@@ -23,7 +23,7 @@ local unpack_and_set_up = {
   "$ mv " .. cache .. "/expanded/Xcode.app " .. installed,
   "$ rm -rf " .. cache,
   "> (2/3) Installed Xcode 27.2.0 (27B52) at " .. installed,
-  "> (3/3) Setting up Xcode 27.2.0: accepting the license and installing the packages Xcode asks for on first launch",
+  "> (3/3) Setting up Xcode 27.2.0",
   "$ sudo xcodebuild -license accept",
   "$ sudo xcodebuild -runFirstLaunch",
   "$ sudo DevToolsSecurity -enable",
@@ -103,7 +103,7 @@ test("downloads from Apple's list a release xcodereleases.com does not list yet,
     "$ mv " .. beta_cache .. "/expanded/Xcode.app /Applications/Xcode-27.3.0-beta.2.app",
     "$ rm -rf " .. beta_cache,
     "> (2/3) Installed Xcode 27.3.0-beta.2 (27C5035i) at /Applications/Xcode-27.3.0-beta.2.app",
-    "> (3/3) Setting up Xcode 27.3.0-beta.2: accepting the license and installing the packages Xcode asks for on first launch",
+    "> (3/3) Setting up Xcode 27.3.0-beta.2",
     "$ sudo xcodebuild -license accept",
     "$ sudo xcodebuild -runFirstLaunch",
     "$ sudo DevToolsSecurity -enable",
@@ -188,7 +188,7 @@ test("explains how to sign in when xcodes needs it and no one can answer", funct
     function()
       world:hook("PreInstall", { version = "27.2.0" })
     end,
-    "Failed to download Xcode 27.2.0 (27B52): `xcodes` needs to sign in to your Apple ID.\nTo sign in, either:\n- run `mise install` in an interactive terminal, or\n- set `XCODES_USERNAME` and `XCODES_PASSWORD`, or\n- set `FASTLANE_SESSION` to a session from `fastlane spaceauth`."
+    "Failed to download Xcode 27.2.0 (27B52): `xcodes` needs to sign in to your Apple ID.\nTo sign in, either:\n- run `mise install` yourself in a terminal, or\n- set `FASTLANE_SESSION` to a session from `fastlane spaceauth`."
   )
 end)
 
@@ -221,7 +221,7 @@ test("lets the user sign in when xcodes needs it in a terminal", function()
   )
 end)
 
-test("without xcodes, says where to download a missing Xcode", function()
+test("when xcodes is missing and mise cannot install it, says how to get a missing Xcode", function()
   local world = mac.new({
     releases = {
       {
@@ -236,9 +236,41 @@ test("without xcodes, says where to download a missing Xcode", function()
     function()
       world:hook("PreInstall", { version = "27.2.0" })
     end,
-    "Could not find Xcode 27.2.0 (27B52) within the search path `/`.\nDownload it from https://download.developer.apple.com/Developer_Tools/Xcode_27.2/Xcode_27.2.xip, or run `mise use xcodes` so mise can download it."
+    "Could not find Xcode 27.2.0 (27B52) within the search path `/`.\nTo install it, run `mise use xcodes`, then `mise install`.\nOr download it from https://download.developer.apple.com/Developer_Tools/Xcode_27.2/Xcode_27.2.xip."
   )
   check.lines(world.transcript, {})
+end)
+
+test("installs xcodes with mise when it is not on PATH, and downloads with it", function()
+  local world = mac.new({ releases = { "27.2.0+27B52" }, xcodes = { saved = { xcode_27_2() }, on_path = false } })
+
+  local result = world:hook("PreInstall", { version = "27.2.0" })
+
+  check.equal(result.note, "Installed Xcode 27.2.0 (27B52)")
+  check.lines(
+    world.transcript,
+    concat({
+      "$ mise exec xcodes@latest",
+      "> (1/3) Downloading Xcode 27.2.0 (27B52) with `xcodes`",
+      "$ xcodes download 27.2 --directory " .. cache,
+    }, unpack_and_set_up)
+  )
+end)
+
+test("installs xcodes with mise when the one on PATH cannot run", function()
+  local world = mac.new({ releases = { "27.2.0+27B52" }, xcodes = { saved = { xcode_27_2() }, broken = true } })
+
+  local result = world:hook("PreInstall", { version = "27.2.0" })
+
+  check.equal(result.note, "Installed Xcode 27.2.0 (27B52)")
+  check.lines(
+    world.transcript,
+    concat({
+      "$ mise exec xcodes@latest",
+      "> (1/3) Downloading Xcode 27.2.0 (27B52) with `xcodes`",
+      "$ xcodes download 27.2 --directory " .. cache,
+    }, unpack_and_set_up)
+  )
 end)
 
 test("with install = false, neither downloads nor sets up", function()

@@ -2,7 +2,7 @@
 --
 -- The plugin reaches the outside world only through mise's modules (cmd, file,
 -- http, json) and a few Lua functions (print, io.popen, os.execute,
--- os.getenv). This replaces them with a world described in a test: the Xcodes
+-- os.getenv). This replaces them with a world described in a test: the Xcode apps
 -- on disk, the selected one, the releases qasim/Xcode lists, and what xcodes
 -- knows.
 -- Shell commands are understood as far as the plugin uses them; any other
@@ -128,13 +128,16 @@ World.__index = World
 --             { platform = "iOS", version = "27.2", build = "23C54" }
 --   read_only folders the user can't write to
 --   selected  the app xcode-select points at
---   xcodes    nil when xcodes is missing, else:
+--   xcodes    nil when xcodes is missing and mise cannot install it, else:
+--             on_path   whether `xcodes` is on PATH (default true); when it
+--                       isn't, `mise exec` installs it
 --             saved     the releases in xcodes' saved list: { name, build }
 --             current   what xcodereleases.com lists now, which `xcodes update`
 --                       saves (defaults to saved)
 --             apple     releases in Apple's list: { name, build }
 --             signed_in whether xcodes has a session (default true)
---             broken    whether `xcodes version` fails, as an unset mise shim does
+--             broken    whether the `xcodes` on PATH fails, as a mise shim
+--                       without a selected version does
 --             Each release may set `file` (its archive's name),
 --             `downloads` (the build the archive really holds), `team`
 --             (who signed it), `signature = "broken"` (changed after it
@@ -190,6 +193,7 @@ function mac.new(description)
     world.xcodes.current = world.xcodes.current or world.xcodes.saved
     world.xcodes.apple = world.xcodes.apple or {}
     world.xcodes.signed_in = world.xcodes.signed_in ~= false
+    world.xcodes.on_path = world.xcodes.on_path ~= false
     world.xcodes.list_from = "xcodereleases"
   end
   world:install()
@@ -448,11 +452,18 @@ function World:simple(argv, mode, cwd)
     table.sort(found)
     return table.concat(found, "\n"), 0, cwd
   elseif program == "command" then
-    if self.xcodes == nil then
+    if self.xcodes == nil or not self.xcodes.on_path then
       return "", 1, cwd
     end
     return "/opt/xcodes\n", 0, cwd
   elseif program == "/opt/xcodes" then
+    if self.xcodes.broken then
+      return "", 1, cwd
+    end
+    return self:xcodes_command(argv, mode, cwd)
+  elseif program == "mise" then
+    return self:mise(argv, cwd)
+  elseif program:match("^/mise/installs/xcodes/[^/]+/xcodes$") then
     return self:xcodes_command(argv, mode, cwd)
   elseif program == "/usr/bin/script" then
     -- script -q /dev/null <command...> runs the command in a pseudo-terminal.
@@ -617,12 +628,37 @@ function World:sudo(argv, mode, cwd)
   return "", 0, cwd
 end
 
+-- mise exec xcodes@VERSION -- sh -c 'command -v xcodes': installs that
+-- version if it is missing, without adding it to any config, then prints its
+-- path. Without xcodes to install, such as offline or with auto_install off,
+-- it fails.
+function World:mise(argv, cwd)
+  local tool, version = (argv[3] or ""):match("^([%w_-]+)@(.+)$")
+  local known = argv[2] == "exec"
+    and tool == "xcodes"
+    and argv[4] == "--"
+    and argv[5] == "sh"
+    and argv[6] == "-c"
+    and argv[7] == "command -v xcodes"
+  if not known then
+    error("The fake Mac does not know this mise command: " .. line(argv), 0)
+  end
+  if self.xcodes == nil then
+    return "", 1, cwd
+  end
+  if self.xcodes.mise_version ~= version then
+    self:record("$ mise exec xcodes@" .. version)
+    self.xcodes.mise_version = version
+  end
+  return "/mise/installs/xcodes/" .. version .. "/xcodes\n", 0, cwd
+end
+
 -- xcodes: its saved list, `update`, and `download`.
 function World:xcodes_command(argv, mode, cwd)
   local xcodes = self.xcodes
   local subcommand = argv[2]
   if subcommand == "version" then
-    return "", xcodes.broken and 1 or 0, cwd
+    return "", 0, cwd
   elseif subcommand == "list" then
     local lines = {}
     if xcodes.list_from == "apple" then

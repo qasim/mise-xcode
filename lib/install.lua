@@ -1,7 +1,7 @@
--- Installs a missing Xcode and prepares Xcodes for command-line use.
+-- Installs a missing Xcode and prepares installed ones for command-line use.
 --
--- Downloading is delegated to xcodes (https://github.com/XcodesOrg/xcodes) when
--- it is available, so its saved Apple ID session is reused. Everything after
+-- Downloading is delegated to xcodes (https://github.com/XcodesOrg/xcodes), so
+-- its saved Apple ID session is reused. Everything after
 -- the download (unpacking, verification, first-launch setup and extra
 -- components) is handled here.
 
@@ -88,21 +88,34 @@ local function cache_directory(build)
   return base .. "/xcode-downloads/" .. build
 end
 
--- Returns the path of a working xcodes executable, or nil.
-function install.xcodes_path()
-  local ok, output = pcall(command.output, { "command", "-v", "xcodes" }, { timeout = 10 })
+-- The last line a command prints, or nil if it fails.
+local function last_line(words, timeout)
+  local ok, output = pcall(command.output, words, { timeout = timeout, quiet = true })
   if not ok then
     return nil
   end
-  local path = trim(output)
-  if path == "" then
-    return nil
+  local lines = split_lines(output)
+  return lines[#lines]
+end
+
+-- A mise shim without a selected version exists on PATH but cannot run.
+local function runs(path)
+  return path ~= nil and path ~= "" and command.succeeds({ path, "version" }, { timeout = 30 })
+end
+
+-- Returns the path of a working xcodes executable, or nil. Without one on
+-- PATH, mise installs xcodes without adding it to any config, as it does for
+-- `mise exec`.
+function install.xcodes_path()
+  local path = last_line({ "command", "-v", "xcodes" }, 10)
+  if runs(path) then
+    return path
   end
-  -- A mise shim without a selected version exists on PATH but cannot run.
-  if not command.succeeds({ path, "version" }, { timeout = 30 }) then
-    return nil
+  path = last_line({ "mise", "exec", "xcodes@latest", "--", "sh", "-c", "command -v xcodes" }, 300)
+  if runs(path) then
+    return path
   end
-  return path
+  return nil
 end
 
 -- xcodes names releases after Apple ("27.0 Beta 3"), not semver, so the
@@ -229,8 +242,7 @@ local function download_with_xcodes(xcodes_path, version, build, directory, step
         .. build
         .. "): `xcodes` needs to sign in to your Apple ID."
         .. "\nTo sign in, either:"
-        .. "\n- run `mise install` in an interactive terminal, or"
-        .. "\n- set `XCODES_USERNAME` and `XCODES_PASSWORD`, or"
+        .. "\n- run `mise install` yourself in a terminal, or"
         .. "\n- set `FASTLANE_SESSION` to a session from `fastlane spaceauth`.",
       0
     )
@@ -415,7 +427,7 @@ local function run_first_launch(developer_dir, version, build, steps)
         .. version
         .. " ("
         .. build
-        .. "): it needs an administrator password.\nRun `mise install` in an interactive terminal.",
+        .. "): it needs an administrator password.\nRun `mise install` yourself in a terminal.",
       0
     )
   end
@@ -424,7 +436,6 @@ local function run_first_launch(developer_dir, version, build, steps)
     next_step(steps)
       .. "Setting up Xcode "
       .. version
-      .. ": accepting the license and installing the packages Xcode asks for on first launch"
       .. (password_cached and "" or ", which needs your administrator password")
   )
   -- The steps run in one sudo, which asks for the password at most once.

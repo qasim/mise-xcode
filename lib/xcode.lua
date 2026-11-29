@@ -202,7 +202,7 @@ local function product_build_version(bundle_path)
 end
 
 -- Lists apps directly inside a folder. Unlike Spotlight, this also sees
--- Xcodes that were installed moments ago and are not indexed yet.
+-- Xcode apps that were installed moments ago and are not indexed yet.
 local function direct_bundle_paths(directory, search_path)
   if directory == nil or not path_is_within(directory, search_path or "/") then
     return {}
@@ -247,7 +247,7 @@ function xcode.find_developer_dir(build, search_path, install_dir)
   return nil
 end
 
--- suggest_xcodes says whether installing xcodes would let the plugin download the
+-- suggest_xcodes says whether installing xcodes would let the plugin install the
 -- missing Xcode, which is not the case when the install option is off.
 function xcode.require_developer_dir(release, search_path, install_dir, suggest_xcodes)
   local version, build = release.version, release.build
@@ -262,15 +262,16 @@ function xcode.require_developer_dir(release, search_path, install_dir, suggest_
       .. "`."
     local download_url = release.url
     local has_url = download_url ~= nil and download_url ~= ""
-    if has_url and suggest_xcodes then
+    if suggest_xcodes then
+      message = message .. "\nTo install it, run `mise use xcodes`, then `mise install`."
+    end
+    if has_url then
       message = message
-        .. "\nDownload it from "
+        .. "\n"
+        .. (suggest_xcodes and "Or download" or "Download")
+        .. " it from "
         .. download_url
-        .. ", or run `mise use xcodes` so mise can download it."
-    elseif has_url then
-      message = message .. "\nDownload it from " .. download_url .. "."
-    elseif suggest_xcodes then
-      message = message .. "\nRun `mise use xcodes` so mise can download it."
+        .. "."
     end
     error(message, 0)
   end
@@ -304,7 +305,7 @@ function xcode.developer_dir_for_install(path)
   return path .. "/Xcode-not-installed"
 end
 
--- Where new Xcodes are installed: install_dir, else a narrowed search_path,
+-- Where a new Xcode is installed: install_dir, else a narrowed search_path,
 -- else /Applications. It is kept inside the search path so the result is found.
 function xcode.install_dir(options)
   local directory = options.install_dir

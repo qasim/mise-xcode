@@ -1,72 +1,61 @@
 # mise-xcode
 
-Xcode plugin for the [Mise](https://github.com/jdx/mise) version manager.
+> Xcode plugin for [mise](https://github.com/jdx/mise).
 
-> [!NOTE]
-> This plugin selects the Xcode your project uses by setting `DEVELOPER_DIR`, and can install it with [xcodes](https://github.com/XcodesOrg/xcodes); see [Installing Xcode](#installing-xcode).
+Declare the Xcode version a project uses in `mise.toml`. While you work in the project, mise [installs that version](#installing-xcode) when needed and sets `DEVELOPER_DIR`, so `xcodebuild`, `xcrun`, `swift` and Apple's other command-line tools use it.
 
-## Install
+## Setup
 
-### Option 1: Specify the plugin inside your project's [configuration](https://mise.jdx.dev/configuration.html)
+Add the plugin and the Xcode version your project uses to its `mise.toml`:
 
 ```toml
-[plugins]
-xcode = 'https://github.com/qasim/mise-xcode'
+[tool_alias]
+xcode = 'vfox:qasim/mise-xcode'
+
+[tools]
+xcode = '26.2.0'
 ```
 
-To pin a release of the plugin, add its tag, such as `https://github.com/qasim/mise-xcode#v2.0.0`.
-
-### Option 2: Install the plugin globally
+Then run:
 
 ```bash
-mise plugins install xcode https://github.com/qasim/mise-xcode
+mise install
 ```
 
-## Use
+If your Mac doesn't have the selected Xcode yet, the plugin downloads it with [xcodes](https://github.com/XcodesOrg/xcodes) and sets it up.
 
-### Selecting the latest stable version of Xcode
+## Usage
+
+Inside your project, Apple's tools use the selected Xcode, if mise is [activated](https://mise.jdx.dev/getting-started.html#activate-mise) in your shell:
 
 ```bash
-mise use xcode@latest
+xcodebuild -version  # Xcode 26.2
 ```
 
-or
+Otherwise, run commands with `mise exec`:
 
-```toml
-[tools]
-xcode = 'latest'
+```bash
+mise exec -- xcodebuild -version
 ```
 
-This resolves to the latest stable Xcode version known by the plugin.
+Tools that run through mise's shims, such as tuist installed with mise, also use the selected Xcode.
 
-### Selecting a specific version of Xcode
+## Choosing a version
 
-```toml
-[tools]
-xcode = '16.0.0'
-```
+A version can be written in any of these ways:
 
-### Selecting a pre-release of Xcode
+| Version | Selects |
+| --- | --- |
+| `latest` | The latest stable Xcode |
+| `26` | The latest stable Xcode 26 |
+| `26.2.0` | Xcode 26.2.0 |
+| `27.3.0-beta.2` | A pre-release. Run `mise ls-remote --prerelease xcode` to see them all. |
 
-```toml
-[tools]
-xcode = '27.3.0-beta.2'
-```
-
-Run `mise ls-remote --prerelease xcode` to see every pre-release.
-
-### Selecting the latest stable version of a major Xcode
-
-Using version `26` will select the latest stable `26.x.y` release known by the plugin.
-
-```console
-foo@bar:~$ mise use xcode@26
-mise ~/foo/bar/mise.toml tools: xcode@26.5.0
-```
+`mise use` takes them too, such as `mise use xcode@latest`.
 
 ### Using an .xcode-version file
 
-The plugin reads the `.xcode-version` file that xcodes and fastlane use, once you turn it on in mise:
+The plugin can read the `.xcode-version` file that xcodes and fastlane use. Turn this on in `mise.toml`:
 
 ```toml
 [settings]
@@ -75,43 +64,28 @@ idiomatic_version_file_enable_tools = ['xcode']
 
 The file holds one version, written as xcodes reads it, such as `26.0` or `14.0b6`, or as Apple writes it, such as `14.0 Beta 6`. As with xcodes, the version is exact: `26` means Xcode 26.0.0, not the newest Xcode 26. A version in `mise.toml` takes precedence over the file.
 
-### Selecting Xcodes within a specific search path
+## Installing Xcode
 
-By default, this plugin looks for Xcode installations with a search path of `/`, i.e. anywhere on your disk.
-You can specify a custom search path via the `search_path` parameter:
+If the Xcode you select is already installed, the plugin uses it. If not, the plugin downloads it with [xcodes](https://github.com/XcodesOrg/xcodes) and sets it up, which may need your administrator password.
+
+### Finding Xcode
+
+By default, the plugin looks for Xcode anywhere on your disk. To look in one folder only, set `search_path`:
 
 ```toml
 [tools]
-xcode = {version='16.0.0', search_path='/Applications'}
+xcode = { version = '26.2.0', search_path = '/Applications' }
 ```
 
-### Selecting an Xcode outside the search path
-
-To use an Xcode the plugin doesn't find, link it with mise:
+To use an Xcode the plugin can't find, such as one on a volume Spotlight doesn't index, link it with mise:
 
 ```bash
 mise link xcode@26.2.0 /Volumes/Tools/Xcode-26.2.app
 ```
 
-## Installing Xcode
-
-The plugin installs Xcode with [xcodes](https://github.com/XcodesOrg/xcodes). Add it to your tools, or install it any other way:
-
-```toml
-[tools]
-xcodes = 'latest'
-xcode = '26.2.0'
-```
-
-If that Xcode is already installed, the plugin uses it.
-
 ### Signing in
 
-xcodes asks for your Apple ID the first time, then remembers it. Where no one can type, such as in CI, sign in once from a terminal first, or set `XCODES_USERNAME` and `XCODES_PASSWORD`, or `FASTLANE_SESSION`.
-
-### Setting up
-
-After installing, the plugin accepts the license and installs the packages Xcode asks for on first launch. This needs your administrator password.
+The first time, xcodes asks for your Apple ID and a two-factor code in your terminal, then remembers the session for a while. When `mise install` can't ask, such as in CI or when an agent runs it, sign in beforehand by running `mise install` yourself in a terminal, or set `FASTLANE_SESSION` to a session from `fastlane spaceauth`.
 
 ### Options
 
@@ -123,7 +97,7 @@ xcode = { version = '26.2.0', platforms = ['iOS', 'watchOS'], components = ['met
 - `platforms`: simulators to download, such as `iOS`, or `iOS@26.0` for an older one.
 - `components`: components to download, such as `metalToolchain`.
 - `install_dir`: where Xcode is installed. Defaults to `/Applications`, or `search_path` if you set one.
-- `install = false`: only select Xcodes that are already installed.
+- `install = false`: only select an Xcode that's already installed.
 
 Platforms and components added later need `mise install --force xcode`.
 
@@ -145,4 +119,8 @@ Double check that the Xcode version you're trying to use is listed in [qasim/Xco
 
 ### ```Failed to download Xcode <version> (<build>): `xcodes` needs to sign in to your Apple ID.```
 
-See [Signing in](#signing-in).
+See [Signing in](#signing-in), and make sure xcodes is up to date.
+
+### ```Failed to download Xcode <version> (<build>) with `xcodes`.```
+
+In the output of `mise install`, the lines from xcodes just before this error should say what went wrong. An out-of-date xcodes is a common cause, so updating it may help.

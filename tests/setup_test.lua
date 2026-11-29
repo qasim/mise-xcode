@@ -26,10 +26,7 @@ end
 
 local function setup_lines(step, asks)
   return {
-    "> "
-      .. step
-      .. "Setting up Xcode 27.2.0: accepting the license and installing the packages Xcode asks for on first launch"
-      .. (asks and ", which needs your administrator password" or ""),
+    "> " .. step .. "Setting up Xcode 27.2.0" .. (asks and ", which needs your administrator password" or ""),
     "$ sudo xcodebuild -license accept",
     "$ sudo xcodebuild -runFirstLaunch",
     "$ sudo DevToolsSecurity -enable",
@@ -64,7 +61,7 @@ test("explains that setup needs a terminal for the password when there isn't one
     function()
       w:hook("PreInstall", { version = "27.2.0" })
     end,
-    "Failed to set up Xcode 27.2.0 (27B52): it needs an administrator password.\nRun `mise install` in an interactive terminal."
+    "Failed to set up Xcode 27.2.0 (27B52): it needs an administrator password.\nRun `mise install` yourself in a terminal."
   )
   check.equal(w.apps[app].set_up, false, "Xcode should not be set up")
 end)
