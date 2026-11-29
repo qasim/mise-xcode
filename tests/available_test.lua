@@ -20,11 +20,11 @@ test("lists every release qasim/Xcode lists, newest first, with its build and da
   })
 end)
 
-test("says where the list of releases could not be read from", function()
+test("says when the list of releases could not be fetched", function()
   local world = mac.new()
   world.http[mac.releases_url] = nil
 
   check.fails(function()
     world:hook("Available")
-  end, "Couldn't read the list of Xcode releases.")
+  end, "Failed to fetch the Xcode release manifest.")
 end)

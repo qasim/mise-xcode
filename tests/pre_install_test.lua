@@ -63,7 +63,7 @@ test("downloads a missing Xcode with xcodes, then unpacks, checks and sets it up
   check.lines(
     world.transcript,
     concat({
-      "> (1/3) Downloading Xcode 27.2.0 (27B52) with xcodes",
+      "> (1/3) Downloading Xcode 27.2.0 (27B52) with `xcodes`",
       "$ xcodes download 27.2 --directory " .. cache,
     }, unpack_and_set_up)
   )
@@ -78,7 +78,7 @@ test("refreshes xcodes' list when it does not have the release yet", function()
     world.transcript,
     concat({
       "$ xcodes update",
-      "> (1/3) Downloading Xcode 27.2.0 (27B52) with xcodes",
+      "> (1/3) Downloading Xcode 27.2.0 (27B52) with `xcodes`",
       "$ xcodes download 27.2 --directory " .. cache,
     }, unpack_and_set_up)
   )
@@ -95,7 +95,7 @@ test("downloads from Apple's list a release xcodereleases.com does not list yet,
 
   check.lines(world.transcript, {
     "$ xcodes update",
-    "> (1/3) Downloading Xcode 27.3.0-beta.2 (27C5035i) with xcodes, from Apple's list, as xcodereleases.com does not list it yet",
+    "> (1/3) Downloading Xcode 27.3.0-beta.2 (27C5035i) with `xcodes`, from Apple's list, as xcodereleases.com does not list it yet",
     '$ xcodes download "27.3.0 Beta 2" --data-source apple --directory ' .. beta_cache,
     "$ xcodes update",
     "> (2/3) Unpacking Xcode 27.3.0-beta.2, which can take a few minutes",
@@ -163,7 +163,7 @@ test("stops before downloading when it can't write to the install folder", funct
     function()
       world:hook("PreInstall", { version = "27.2.0" })
     end,
-    "Cannot install Xcode 27.2.0 (27B52): you cannot write to /Applications.\nSet the install_dir option to a folder you can write to."
+    "Cannot install Xcode 27.2.0 (27B52): you cannot write to `/Applications`.\nSet the `install_dir` option to a folder you can write to."
   )
   check.lines(world.transcript, {})
 end)
@@ -177,7 +177,7 @@ test("stops before downloading when something is already where Xcode would go", 
 
   check.fails(function()
     world:hook("PreInstall", { version = "27.2.0" })
-  end, "Cannot install Xcode 27.2.0 (27B52): " .. installed .. " already exists.\nMove it, then try again.")
+  end, "Cannot install Xcode 27.2.0 (27B52): `" .. installed .. "` already exists.\nMove it, then try again.")
   check.lines(world.transcript, {})
 end)
 
@@ -188,7 +188,7 @@ test("explains how to sign in when xcodes needs it and no one can answer", funct
     function()
       world:hook("PreInstall", { version = "27.2.0" })
     end,
-    "Couldn't download Xcode 27.2.0. xcodes needs to sign in to your Apple ID, and it can't ask you for it here.\nTo sign in, either:\n- run `mise install` in a terminal, or\n- set XCODES_USERNAME and XCODES_PASSWORD, or\n- set FASTLANE_SESSION to a session from `fastlane spaceauth`."
+    "Failed to download Xcode 27.2.0 (27B52): `xcodes` needs to sign in to your Apple ID, and it can't ask you for it here.\nTo sign in, either:\n- run `mise install` in an interactive terminal, or\n- set `XCODES_USERNAME` and `XCODES_PASSWORD`, or\n- set `FASTLANE_SESSION` to a session from `fastlane spaceauth`."
   )
 end)
 
@@ -197,8 +197,8 @@ test("says only that the download failed when it wasn't for a sign-in", function
 
   local message = check.fails(function()
     world:hook("PreInstall", { version = "27.2.0" })
-  end, "Failed to download Xcode 27.2.0 (27B52) with xcodes.")
-  check.equal(message, "Failed to download Xcode 27.2.0 (27B52) with xcodes.")
+  end, "Failed to download Xcode 27.2.0 (27B52) with `xcodes`.")
+  check.equal(message, "Failed to download Xcode 27.2.0 (27B52) with `xcodes`.")
 end)
 
 test("lets the user sign in when xcodes needs it in a terminal", function()
@@ -213,7 +213,7 @@ test("lets the user sign in when xcodes needs it in a terminal", function()
   check.lines(
     world.transcript,
     concat({
-      "> (1/3) Downloading Xcode 27.2.0 (27B52) with xcodes",
+      "> (1/3) Downloading Xcode 27.2.0 (27B52) with `xcodes`",
       "$ xcodes download 27.2 --directory " .. cache,
       "$ xcodes download 27.2 --directory " .. cache,
       "(signs in to Apple)",
@@ -236,7 +236,7 @@ test("without xcodes, says where to download a missing Xcode", function()
     function()
       world:hook("PreInstall", { version = "27.2.0" })
     end,
-    "No Xcode 27.2.0 (27B52) found in the search path.\nDownload it from https://download.developer.apple.com/Developer_Tools/Xcode_27.2/Xcode_27.2.xip, or add xcodes to [tools] so mise can download it before installation."
+    "Could not find Xcode 27.2.0 (27B52) within the search path `/`.\nDownload it from https://download.developer.apple.com/Developer_Tools/Xcode_27.2/Xcode_27.2.xip, or run `mise use xcodes` so mise can download it."
   )
   check.lines(world.transcript, {})
 end)
@@ -266,7 +266,7 @@ test("signs xcodes in with fastlane's session when FASTLANE_SESSION is set", fun
   check.lines(
     world.transcript,
     concat({
-      "> (1/3) Downloading Xcode 27.2.0 (27B52) with xcodes",
+      "> (1/3) Downloading Xcode 27.2.0 (27B52) with `xcodes`",
       "$ xcodes download 27.2 --use-fastlane-auth --directory " .. cache,
     }, unpack_and_set_up)
   )

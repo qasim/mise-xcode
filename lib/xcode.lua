@@ -78,7 +78,7 @@ local function releases()
     ok, list = pcall(json.decode, response.body)
   end
   if not ok or type(list) ~= "table" then
-    error("Couldn't read the list of Xcode releases.", 0)
+    error("Failed to fetch the Xcode release manifest.", 0)
   end
 
   -- Each version belongs to one build.
@@ -247,24 +247,30 @@ function xcode.find_developer_dir(build, search_path, install_dir)
   return nil
 end
 
--- suggest_xcodes says whether adding xcodes would let the plugin download the
+-- suggest_xcodes says whether installing xcodes would let the plugin download the
 -- missing Xcode, which is not the case when the install option is off.
 function xcode.require_developer_dir(release, search_path, install_dir, suggest_xcodes)
   local version, build = release.version, release.build
   local developer_dir = xcode.find_developer_dir(build, search_path, install_dir)
   if developer_dir == nil then
-    local message = "No Xcode " .. version .. " (" .. build .. ") found in the search path."
+    local message = "Could not find Xcode "
+      .. version
+      .. " ("
+      .. build
+      .. ") within the search path `"
+      .. (search_path or "/")
+      .. "`."
     local download_url = release.url
     local has_url = download_url ~= nil and download_url ~= ""
     if has_url and suggest_xcodes then
       message = message
         .. "\nDownload it from "
         .. download_url
-        .. ", or add xcodes to [tools] so mise can download it before installation."
+        .. ", or run `mise use xcodes` so mise can download it."
     elseif has_url then
       message = message .. "\nDownload it from " .. download_url .. "."
     elseif suggest_xcodes then
-      message = message .. "\nAdd xcodes to [tools] so mise can download it."
+      message = message .. "\nRun `mise use xcodes` so mise can download it."
     end
     error(message, 0)
   end

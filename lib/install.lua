@@ -177,7 +177,7 @@ local function download_with_xcodes(xcodes_path, version, build, directory, step
   if name == nil then
     name = install.apple_name(version)
     if name == nil then
-      error("xcodes does not list Xcode " .. version .. " (" .. build .. ").", 0)
+      error("`xcodes` does not list Xcode " .. version .. " (" .. build .. ").", 0)
     end
     from_apple = true
   end
@@ -188,7 +188,7 @@ local function download_with_xcodes(xcodes_path, version, build, directory, step
       .. version
       .. " ("
       .. build
-      .. ") with xcodes"
+      .. ") with `xcodes`"
       .. (from_apple and ", from Apple's list, as xcodereleases.com does not list it yet" or "")
   )
   local download = { xcodes_path, "download", name }
@@ -223,23 +223,25 @@ local function download_with_xcodes(xcodes_path, version, build, directory, step
   end
   if wants_sign_in then
     error(
-      "Couldn't download Xcode "
+      "Failed to download Xcode "
         .. version
-        .. ". xcodes needs to sign in to your Apple ID, and it can't ask you for it here."
+        .. " ("
+        .. build
+        .. "): `xcodes` needs to sign in to your Apple ID, and it can't ask you for it here."
         .. "\nTo sign in, either:"
-        .. "\n- run `mise install` in a terminal, or"
-        .. "\n- set XCODES_USERNAME and XCODES_PASSWORD, or"
-        .. "\n- set FASTLANE_SESSION to a session from `fastlane spaceauth`.",
+        .. "\n- run `mise install` in an interactive terminal, or"
+        .. "\n- set `XCODES_USERNAME` and `XCODES_PASSWORD`, or"
+        .. "\n- set `FASTLANE_SESSION` to a session from `fastlane spaceauth`.",
       0
     )
   end
   if code ~= 0 then
-    error("Failed to download Xcode " .. version .. " (" .. build .. ") with xcodes.", 0)
+    error("Failed to download Xcode " .. version .. " (" .. build .. ") with `xcodes`.", 0)
   end
 
   local archive = find_archive(directory)
   if archive == nil then
-    error("xcodes reported success, but no Xcode archive is in " .. directory .. ".", 0)
+    error("`xcodes` reported success, but no Xcode archive is in `" .. directory .. "`.", 0)
   end
   return archive
 end
@@ -268,7 +270,7 @@ local function unpack_archive(archive, directory, version, steps)
   local unpack
   if archive:lower():match("%.aea$") then
     if not command.succeeds({ "test", "-x", system.archiveutil }) then
-      error("Failed to unpack " .. archive .. ": this version of macOS does not have archiveutil.", 0)
+      error("Failed to unpack `" .. archive .. "`: this version of macOS does not have `archiveutil`.", 0)
     end
     unpack = { system.archiveutil, "extractXcodeAEA", archive }
   else
@@ -280,7 +282,7 @@ local function unpack_archive(archive, directory, version, steps)
   -- The plugin's own lines cover what xip prints, which is shown only on failure.
   local code, details = command.result(unpack, { cwd = directory })
   if code ~= 0 then
-    error("Failed to unpack " .. archive .. ". The archive may be damaged, or the disk may be full.\n" .. details, 0)
+    error("Failed to unpack `" .. archive .. "`. The archive may be damaged, or the disk may be full.\n" .. details, 0)
   end
 
   local contents = command.output({ "ls", "-1", directory })
@@ -290,7 +292,7 @@ local function unpack_archive(archive, directory, version, steps)
       return candidate
     end
   end
-  error("Failed to unpack " .. archive .. ": it does not contain an Xcode app.", 0)
+  error("Failed to unpack `" .. archive .. "`: it does not contain an Xcode app.", 0)
 end
 
 local function verify_bundle(bundle_path, version, build)
@@ -326,9 +328,9 @@ function install.install_xcode(version, build, install_dir, steps)
         .. version
         .. " ("
         .. build
-        .. "): "
+        .. "): `"
         .. destination
-        .. " already exists.\nMove it, then try again.",
+        .. "` already exists.\nMove it, then try again.",
       0
     )
   end
@@ -340,9 +342,9 @@ function install.install_xcode(version, build, install_dir, steps)
         .. version
         .. " ("
         .. build
-        .. "): you cannot write to "
+        .. "): you cannot write to `"
         .. install_dir
-        .. ".\nSet the install_dir option to a folder you can write to.",
+        .. "`.\nSet the `install_dir` option to a folder you can write to.",
       0
     )
   end
@@ -373,9 +375,11 @@ function install.install_xcode(version, build, install_dir, steps)
     error(
       "Failed to move Xcode "
         .. version
-        .. " into "
+        .. " ("
+        .. build
+        .. ") into `"
         .. install_dir
-        .. ".\nSet the install_dir option to a folder you can write to.",
+        .. "`.\nSet the `install_dir` option to a folder you can write to.",
       0
     )
   end
@@ -397,7 +401,7 @@ end
 -- the command line without opening it: accepts the license, installs its
 -- first-launch packages, and turns on developer mode, so debugging doesn't
 -- ask for a password. Each step needs an administrator, as it does in Xcode.
-local function run_first_launch(developer_dir, version, steps)
+local function run_first_launch(developer_dir, version, build, steps)
   local script = command.script({
     with_developer_dir(developer_dir, { system.xcodebuild, "-license", "accept" }),
     with_developer_dir(developer_dir, { system.xcodebuild, "-runFirstLaunch" }),
@@ -407,10 +411,11 @@ local function run_first_launch(developer_dir, version, steps)
   local password_cached = command.succeeds({ system.sudo, "-n", "true" })
   if not password_cached and not command.has_terminal() then
     error(
-      "Xcode "
+      "Failed to set up Xcode "
         .. version
-        .. " needs an administrator password to finish setting up."
-        .. "\nRun `mise install` in a terminal, which asks for it once.",
+        .. " ("
+        .. build
+        .. "): it needs an administrator password.\nRun `mise install` in an interactive terminal.",
       0
     )
   end
@@ -439,7 +444,7 @@ local function run_first_launch(developer_dir, version, steps)
   end
   if code ~= 0 then
     -- sudo and the setup commands print why above.
-    error("Failed to set up Xcode " .. version .. ".\nRun `mise install` to try again.", 0)
+    error("Failed to set up Xcode " .. version .. " (" .. build .. ").\nRun `mise install` to try again.", 0)
   end
   say(this_step(steps) .. "Set up Xcode " .. version)
 end
@@ -568,8 +573,6 @@ function install.extras_count(options)
   return #option_list(options.platforms) + #option_list(options.components)
 end
 
--- xcodebuild keeps these apart: simulator platforms (iOS, watchOS, ...) use
--- -downloadPlatform, while components (metalToolchain, ...) use -downloadComponent.
 -- Splits a platform entry such as "iOS" or "iOS@26.0" into the platform's
 -- details (nil for a name the plugin does not know, which is passed to
 -- xcodebuild as given), its -downloadPlatform name and the exact version
@@ -592,7 +595,7 @@ local function download_with_xcodebuild(developer_dir, words, name, failed, step
   end
 end
 
-local function download_extras(developer_dir, options, version, steps)
+local function download_extras(developer_dir, options, version, build, steps)
   for _, entry in ipairs(option_list(options.platforms)) do
     -- "iOS" is the runtime that matches this Xcode; "iOS@26.0" is an exact
     -- older version, for testing on it.
@@ -609,7 +612,9 @@ local function download_extras(developer_dir, options, version, steps)
               .. name
               .. " with Xcode "
               .. version
-              .. ", whose newest is "
+              .. " ("
+              .. build
+              .. "), whose latest supported version is "
               .. display
               .. " "
               .. sdk_version
@@ -658,18 +663,18 @@ end
 -- Makes an installed Xcode ready to use from the command line.
 -- setup_counted says whether setup was planned as a step, which it is for a
 -- new Xcode before anyone knows whether it needs it.
-function install.prepare(developer_dir, options, version, steps, setup_counted)
+function install.prepare(developer_dir, options, version, build, steps, setup_counted)
   local bundle_path = developer_dir:match("^(.*%.app)/Contents/Developer$")
 
   if not first_launch_complete(developer_dir) then
-    run_first_launch(developer_dir, version, steps)
+    run_first_launch(developer_dir, version, build, steps)
   elseif setup_counted then
     say(next_step(steps) .. "Xcode " .. version .. " is already set up")
   end
   if bundle_path ~= nil then
     mark_install_checked(bundle_path)
   end
-  download_extras(developer_dir, options, version, steps)
+  download_extras(developer_dir, options, version, build, steps)
 end
 
 return install

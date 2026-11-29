@@ -64,7 +64,7 @@ test("explains that setup needs a terminal for the password when there isn't one
     function()
       w:hook("PreInstall", { version = "27.2.0" })
     end,
-    "Xcode 27.2.0 needs an administrator password to finish setting up.\nRun `mise install` in a terminal, which asks for it once."
+    "Failed to set up Xcode 27.2.0 (27B52): it needs an administrator password.\nRun `mise install` in an interactive terminal."
   )
   check.equal(w.apps[app].set_up, false, "Xcode should not be set up")
 end)
@@ -106,7 +106,7 @@ test("refuses a simulator newer than the Xcode supports", function()
 
   check.fails(function()
     w:hook("PreInstall", { version = "27.2.0", options = { platforms = { "iOS@27.3" } } })
-  end, "Cannot use iOS 27.3 Simulator with Xcode 27.2.0, whose newest is iOS 27.2.")
+  end, "Cannot use iOS 27.3 Simulator with Xcode 27.2.0 (27B52), whose latest supported version is iOS 27.2.")
 end)
 
 test("downloads a component, and skips it once it's installed", function()

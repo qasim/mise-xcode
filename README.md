@@ -95,7 +95,7 @@ mise link xcode@26.2.0 /Volumes/Tools/Xcode-26.2.app
 
 ## Installing Xcode
 
-The plugin installs Xcode with [xcodes](https://github.com/XcodesOrg/xcodes). Add it to your tools:
+The plugin installs Xcode with [xcodes](https://github.com/XcodesOrg/xcodes). Add it to your tools, or install it any other way:
 
 ```toml
 [tools]
@@ -129,7 +129,7 @@ Platforms and components added later need `mise install --force xcode`.
 
 ## Troubleshooting
 
-### ```No Xcode <version> (<build>) found in the search path.```
+### ```Could not find Xcode <version> (<build>) within the search path <search path>.```
 
 The plugin was not able to find a valid Xcode installation for the provided version.
 
@@ -143,6 +143,6 @@ According to the plugin, this Xcode version doesn't exist at all.
 
 Double check that the Xcode version you're trying to use is listed in [qasim/Xcode](https://github.com/qasim/Xcode/blob/main/releases.json).
 
-### ```Couldn't download Xcode <version>. xcodes needs to sign in to your Apple ID, and it can't ask you for it here.```
+### ```Failed to download Xcode <version> (<build>): xcodes needs to sign in to your Apple ID, and it can't ask you for it here.```
 
 See [Signing in](#signing-in).

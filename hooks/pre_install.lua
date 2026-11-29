@@ -32,7 +32,7 @@ function PLUGIN:PreInstall(ctx)
 
   developer_dir = xcode.require_developer_dir(release, search_path, install_dir, automatic)
   if automatic then
-    install.prepare(developer_dir, options, version, steps, downloading)
+    install.prepare(developer_dir, options, version, build, steps, downloading)
   end
 
   return {
