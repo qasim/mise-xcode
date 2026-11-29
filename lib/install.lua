@@ -315,7 +315,7 @@ local function verify_bundle(bundle_path, version, build)
   end
 
   -- Checking the signature, not just who signed it, also catches an app that
-  -- was changed after it was signed. It takes about 15 seconds.
+  -- was changed after it was signed. It can take a few minutes.
   if not command.succeeds({ system.codesign, "--verify", "--strict", "-R", xcode_requirement, bundle_path }) then
     error(refused .. "it is not signed by Apple.", 0)
   end
@@ -374,6 +374,8 @@ function install.install_xcode(version, build, install_dir, steps)
   end
   local ok, bundle_path = pcall(function()
     local path = unpack_archive(archive, directory .. "/expanded", version, steps)
+    -- Checking the signature reads every file in Xcode, so it can take minutes.
+    say(this_step(steps) .. "Checking that Apple signed Xcode " .. version .. ", which can take a few minutes")
     verify_bundle(path, version, build)
     return path
   end)

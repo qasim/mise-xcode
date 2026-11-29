@@ -1,6 +1,6 @@
 PLUGIN = {
   name = "xcode",
-  version = "2.1.0",
+  version = "2.1.1",
   description = "Install Xcode versions and select them by setting DEVELOPER_DIR",
   author = "qasim",
   homepage = "https://github.com/qasim/mise-xcode",
