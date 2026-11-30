@@ -68,6 +68,16 @@ The file holds one version, written as xcodes reads it, such as `26.0` or `14.0b
 
 If the Xcode you select is already installed, the plugin uses it. If not, the plugin downloads it with [xcodes](https://github.com/XcodesOrg/xcodes) and sets it up, which may need your administrator password.
 
+List xcodes in your tools too, so mise installs it alongside Xcode:
+
+```toml
+[tools]
+xcode = '26.2.0'
+xcodes = 'latest'
+```
+
+Without it, the plugin uses the xcodes on your PATH, or has mise install the latest one.
+
 ### Finding Xcode
 
 By default, the plugin looks for Xcode anywhere on your disk. To look in one folder only, set `search_path`:
@@ -91,7 +101,12 @@ The first time, xcodes asks for your Apple ID and a two-factor code in your term
 
 ```toml
 [tools]
-xcode = { version = '26.2.0', platforms = ['iOS', 'watchOS'], components = ['metalToolchain'], install_dir = '~/Applications' }
+xcode = {
+  version = '26.2.0',
+  platforms = ['iOS', 'watchOS'],
+  components = ['metalToolchain'],
+  install_dir = '~/Applications',
+}
 ```
 
 - `platforms`: simulators to download, such as `iOS`, or `iOS@26.0` for an older one.
