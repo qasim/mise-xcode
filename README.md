@@ -9,8 +9,8 @@ Declare the Xcode version a project uses in `mise.toml`. While you work in the p
 Add the plugin and the Xcode version your project uses to its `mise.toml`:
 
 ```toml
-[tool_alias]
-xcode = 'vfox:qasim/mise-xcode'
+[plugins]
+xcode = 'qasim/mise-xcode'
 
 [tools]
 xcode = '26.2.0'
