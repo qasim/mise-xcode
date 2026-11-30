@@ -183,6 +183,18 @@ test("stops before downloading when something is already where Xcode would go", 
   check.lines(world.transcript, {})
 end)
 
+test("stops on a system other than macOS, before doing anything", function()
+  local world = mac.new({ os = "linux", releases = { "27.2.0+27B52" }, xcodes = { saved = { xcode_27_2() } } })
+
+  check.fails(
+    function()
+      world:hook("PreInstall", { version = "27.2.0" })
+    end,
+    "Xcode runs only on macOS.\nTo skip Xcode on other systems, set `xcode = { version = '27.2.0', os = ['macos'] }` in `mise.toml`."
+  )
+  check.lines(world.transcript, {})
+end)
+
 test("explains how to sign in when xcodes needs it and no one can answer", function()
   local world = mac.new({ releases = { "27.2.0+27B52" }, xcodes = { saved = { xcode_27_2() }, signed_in = false } })
 

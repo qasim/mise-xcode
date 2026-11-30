@@ -145,6 +145,7 @@ World.__index = World
 --   terminal    whether someone can answer prompts (default false)
 --   sudo_cached whether sudo would run without asking (default true)
 --   stream      whether mise has cmd.stream (default true)
+--   os          the system mise reports, such as "linux" (default "darwin")
 --   env         environment variables
 --   files       file contents by path, for file.read
 --   http        response bodies by URL, for http.get
@@ -164,6 +165,7 @@ function mac.new(description)
     http = description.http or {},
     env = description.env or {},
     home = "/Users/me",
+    os = description.os or "darwin",
   }, World)
   world:publish(description.releases or {})
   world.env.HOME = world.env.HOME or world.home
@@ -824,7 +826,7 @@ function World:install()
     return world.env[name]
   end
 
-  RUNTIME = { osType = "darwin", archType = "arm64", pluginDirPath = "/plugins/xcode" }
+  RUNTIME = { osType = world.os, archType = "arm64", pluginDirPath = "/plugins/xcode" }
 end
 
 -- Puts back what install() replaced. The runner calls this after each test.

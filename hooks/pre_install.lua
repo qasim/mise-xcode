@@ -2,6 +2,14 @@ local install = require("install")
 local xcode = require("xcode")
 
 function PLUGIN:PreInstall(ctx)
+  if RUNTIME.osType ~= "darwin" then
+    error(
+      "Xcode runs only on macOS.\nTo skip Xcode on other systems, set `xcode = { version = '"
+        .. ctx.version
+        .. "', os = ['macos'] }` in `mise.toml`.",
+      0
+    )
+  end
   local options = ctx.options or {}
   local search_path = options.search_path or "/"
   local install_dir = xcode.install_dir(options)

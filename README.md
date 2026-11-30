@@ -68,7 +68,7 @@ The file holds one version, written as xcodes reads it, such as `26.0` or `14.0b
 
 If the Xcode you select is already installed, the plugin uses it. If not, the plugin downloads it with [xcodes](https://github.com/XcodesOrg/xcodes) and sets it up, which may need your administrator password.
 
-List xcodes in your tools too, so mise installs it alongside Xcode:
+Add xcodes to your tools too, so mise installs it alongside Xcode:
 
 ```toml
 [tools]
