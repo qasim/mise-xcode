@@ -9,11 +9,11 @@ Declare the Xcode version a project uses in `mise.toml`. While you work in the p
 Add the plugin and the Xcode version your project uses to its `mise.toml`:
 
 ```toml
-[tool_alias]
-xcode = 'vfox:qasim/mise-xcode'
+[plugins]
+xcode = "qasim/mise-xcode"
 
 [tools]
-xcode = '26.2.0'
+xcode = "26.2.0"
 ```
 
 Then run:
@@ -59,7 +59,7 @@ The plugin can read the `.xcode-version` file that xcodes and fastlane use. Turn
 
 ```toml
 [settings]
-idiomatic_version_file_enable_tools = ['xcode']
+idiomatic_version_file_enable_tools = ["xcode"]
 ```
 
 The file holds one version, written as xcodes reads it, such as `26.0` or `14.0b6`, or as Apple writes it, such as `14.0 Beta 6`. As with xcodes, the version is exact: `26` means Xcode 26.0.0, not the newest Xcode 26. A version in `mise.toml` takes precedence over the file.
@@ -72,8 +72,8 @@ Add xcodes to your tools too, so mise installs it alongside Xcode:
 
 ```toml
 [tools]
-xcode = '26.2.0'
-xcodes = 'latest'
+xcode = "26.2.0"
+xcodes = "latest"
 ```
 
 Without it, the plugin uses the xcodes on your PATH, or has mise install the latest one.
@@ -84,7 +84,7 @@ By default, the plugin looks for Xcode anywhere on your disk. To look in one fol
 
 ```toml
 [tools]
-xcode = { version = '26.2.0', search_path = '/Applications' }
+xcode = { version = "26.2.0", search_path = "/Applications" }
 ```
 
 To use an Xcode the plugin can't find, such as one on a volume Spotlight doesn't index, link it with mise:
@@ -102,10 +102,10 @@ The first time, xcodes asks for your Apple ID and a two-factor code in your term
 ```toml
 [tools]
 xcode = {
-  version = '26.2.0',
-  platforms = ['iOS', 'watchOS'],
-  components = ['metalToolchain'],
-  install_dir = '~/Applications',
+  version = "26.2.0",
+  platforms = ["iOS", "watchOS"],
+  components = ["metalToolchain"],
+  install_dir = "~/Applications",
 }
 ```
 
