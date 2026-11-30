@@ -10,10 +10,10 @@ Add the plugin and the Xcode version your project uses to its `mise.toml`:
 
 ```toml
 [plugins]
-xcode = 'qasim/mise-xcode'
+xcode = "qasim/mise-xcode"
 
 [tools]
-xcode = '26.2.0'
+xcode = "26.2.0"
 ```
 
 Then run:
