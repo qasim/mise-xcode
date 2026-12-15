@@ -1,7 +1,7 @@
 #!/usr/bin/perl
-# Turns the output of xcodes and xcodebuild downloads into plain lines in one
-# style: progress as one line every 10%, other lines as they are, and none of
-# the chatter that repeats what the plugin says. Left alone, both tools draw
+# Turns the output of xcodes and xcodebuild into plain lines: progress once
+# per 10%, other lines as they are, and none of the chatter that repeats
+# what the plugin says. Left alone, both tools draw
 # progress on a single line that they redraw, and xcodebuild never names what
 # it downloads and overwrites that line when it finishes.
 #
@@ -53,8 +53,6 @@ my @chatter = (
     qr/ has been downloaded to /,
     qr/^Beginning asset download/,
     qr/^Done downloading/,
-    qr/^Install Started/,
-    qr/^Install Succeeded/,
     qr/^Developer mode is now enabled/,
     qr/^Updating\.\.\.$/,
     qr/Found existing archive/,
@@ -77,6 +75,7 @@ my @sign_in = (
 );
 
 my ($previous, $last_step, $wants_sign_in) = ('', -1, 0);
+my $installing = 0;
 
 sub clean {
     my ($text) = @_;
@@ -100,7 +99,16 @@ sub finish_line {
     return if grep { $text =~ $_ } @chatter;
 
     my $percent;
-    if ($text =~ /(\d+(?:\.\d+)?)%/) {
+    if ($text eq 'Install Started') {
+        $installing = 1;
+        return;
+    }
+    elsif ($text eq 'Install Succeeded') {
+        return unless $installing;
+        $installing = 0;
+        $percent = 100;
+    }
+    elsif ($text =~ /(\d+(?:\.\d+)?)%/) {
         $percent = $1;
     }
     elsif ($text =~ /\(([\d.]+)\s*(\w+) of ([\d.]+)\s*(\w+)(?: downloaded)?\)/
@@ -151,7 +159,19 @@ while (1) {
     }
     last unless sysread(STDIN, my $chunk, 4096);
     $buffer .= $chunk;
-    while ($buffer =~ s/^([^\r\n]*)[\r\n]//) {
+    while (1) {
+        # First launch writes "1%.........20.........40...Install Succeeded"
+        # on one line. Show each number as it arrives, keeping a partial
+        # number in the buffer until we see what follows it.
+        if ($installing) {
+            $buffer =~ s/^\.+//;
+            if ($buffer =~ s/^(\d{1,2}|100)(?:%|(?=[.\r\n]|Install ))//) {
+                # Only "Install Succeeded" confirms completion.
+                finish_line("$1%") if $1 < 100;
+                next;
+            }
+        }
+        last unless $buffer =~ s/^([^\r\n]*)[\r\n]//;
         my $line = $1;
         if ($shown > 0) {
             # The rest of a prompt's line is what the person typed.
