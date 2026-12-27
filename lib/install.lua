@@ -7,6 +7,7 @@
 
 local command = require("command")
 local json = require("json")
+local simulators = require("simulators")
 local system = require("system")
 local util = require("util")
 
@@ -66,9 +67,13 @@ function install.option_enabled(value, default)
   return not (normalized == "false" or normalized == "0" or normalized == "no" or normalized == "off")
 end
 
--- A command run with DEVELOPER_DIR set to the given Xcode.
-local function with_developer_dir(developer_dir, words)
+-- A command run with DEVELOPER_DIR set to the given Xcode, and another
+-- environment variable, such as "NAME=value", if given.
+local function with_developer_dir(developer_dir, words, variable)
   local result = { "/usr/bin/env", "DEVELOPER_DIR=" .. developer_dir }
+  if variable ~= nil then
+    table.insert(result, variable)
+  end
   for _, word in ipairs(words) do
     table.insert(result, word)
   end
@@ -501,37 +506,6 @@ local function query(developer_dir, words)
   return result
 end
 
--- Compares versions such as "26.0" and "27.2" part by part. A build, such as
--- "23A343", isn't newer than any version.
-local function version_is_newer(left, right)
-  if not tostring(left):match("^[%d%.]+$") then
-    return false
-  end
-  local left_parts, right_parts = {}, {}
-  for part in tostring(left):gmatch("%d+") do
-    table.insert(left_parts, tonumber(part))
-  end
-  for part in tostring(right):gmatch("%d+") do
-    table.insert(right_parts, tonumber(part))
-  end
-  for index = 1, math.max(#left_parts, #right_parts) do
-    local left_part, right_part = left_parts[index] or 0, right_parts[index] or 0
-    if left_part ~= right_part then
-      return left_part > right_part
-    end
-  end
-  return false
-end
-
--- Whether two versions are the same, such as "26" and "26.0".
-local function same_version(left, right)
-  local numbers = "^[%d%.]+$"
-  return tostring(left):match(numbers) ~= nil
-    and tostring(right):match(numbers) ~= nil
-    and not version_is_newer(left, right)
-    and not version_is_newer(right, left)
-end
-
 -- Returns the ready runtime with a version such as "26.0", or a build such as
 -- "23A343", or nil.
 local function find_runtime(runtimes, known, version)
@@ -539,7 +513,7 @@ local function find_runtime(runtimes, known, version)
     if
       runtime.platformIdentifier == known.simulator
       and runtime.state == "Ready"
-      and (runtime.build == version or same_version(runtime.version, version))
+      and (runtime.build == version or util.same_version(runtime.version, version))
     then
       return runtime
     end
@@ -758,7 +732,7 @@ function install.missing_extras(developer_dir, options, version)
       local known, _, runtime_version = parse_platform(entry)
       local sdk_version, runtime = platform_match(matches, runtimes, known)
       if runtime_version ~= nil then
-        local too_new = sdk_version ~= nil and version_is_newer(runtime_version, sdk_version)
+        local too_new = sdk_version ~= nil and util.version_is_newer(runtime_version, sdk_version)
         runtime = not too_new and find_runtime(runtimes, known, runtime_version) or nil
       end
       if runtime ~= nil then
@@ -787,16 +761,20 @@ function install.missing_extras(developer_dir, options, version)
   return missing, all_found and paths or nil
 end
 
--- Runs an xcodebuild download in a pseudo-terminal so it reports progress.
--- `failed` names the download in the error if it fails.
-local function download_with_xcodebuild(developer_dir, words, name, failed, steps)
-  local download = with_developer_dir(developer_dir, { system.xcodebuild })
+-- Runs an xcodebuild download in a pseudo-terminal so it reports progress, and
+-- returns whether it succeeded.
+local function run_xcodebuild_download(developer_dir, words, name, steps, variable)
+  local download = { system.xcodebuild }
   for _, word in ipairs(words) do
     table.insert(download, word)
   end
-  if command.with_progress(download, "Downloading " .. name, this_step(steps), { pty = true }) ~= 0 then
-    error("Failed to download " .. failed .. ".", 0)
-  end
+  download = with_developer_dir(developer_dir, download, variable)
+  return command.with_progress(download, "Downloading " .. name, this_step(steps), { pty = true }) == 0
+end
+
+-- xcodebuild prints why above.
+local function download_failed(name)
+  return "Failed to download " .. name .. ".\nRun `mise install` to try again."
 end
 
 local function device_support_failed(version, build)
@@ -848,7 +826,7 @@ local function download_extras(developer_dir, options, version, build, steps)
       name = display .. " " .. runtime_version .. " Simulator"
       if known ~= nil then
         local sdk_version = platform_status(developer_dir, known)
-        if sdk_version ~= nil and version_is_newer(runtime_version, sdk_version) then
+        if sdk_version ~= nil and util.version_is_newer(runtime_version, sdk_version) then
           error(
             "Cannot use "
               .. name
@@ -877,13 +855,36 @@ local function download_extras(developer_dir, options, version, build, steps)
     if installed_build ~= nil then
       say(next_step(steps) .. name .. " is already installed (" .. installed_build .. ")")
     else
+      local found = known and runtime_version and simulators.look_up(known.sdk, runtime_version, version)
+      if found and found.needs then
+        error(
+          "Cannot install "
+            .. name
+            .. " with Xcode "
+            .. version
+            .. " ("
+            .. build
+            .. "): it needs "
+            .. found.needs
+            .. ".\nChange its version in `platforms`.",
+          0
+        )
+      end
       say(next_step(steps) .. "Downloading " .. name)
-      local words = { "-downloadPlatform", platform }
-      if runtime_version ~= nil then
+      local words, variable = { "-downloadPlatform", platform }, nil
+      if found then
+        words, variable = simulators.download(platform, found)
+      elseif runtime_version ~= nil then
         table.insert(words, "-buildVersion")
         table.insert(words, runtime_version)
       end
-      download_with_xcodebuild(developer_dir, words, name, name, steps)
+      local downloaded = run_xcodebuild_download(developer_dir, words, name, steps, variable)
+      if found then
+        simulators.remove(found.folder)
+      end
+      if not downloaded then
+        error(download_failed(name), 0)
+      end
       say(this_step(steps) .. "Installed " .. name)
     end
   end
@@ -898,7 +899,9 @@ local function download_extras(developer_dir, options, version, build, steps)
       local step = next_step(steps)
       if not downloaded then
         say(step .. "Downloading " .. name .. build_note)
-        download_with_xcodebuild(developer_dir, { "-downloadComponent", component }, name, name .. build_note, steps)
+        if not run_xcodebuild_download(developer_dir, { "-downloadComponent", component }, name, steps) then
+          error(download_failed(name .. build_note), 0)
+        end
       end
       if is_device_support(component) then
         install_device_support(developer_dir, version, build, step)

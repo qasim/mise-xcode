@@ -33,6 +33,9 @@ local originals = {
 
 local exit_marker = "__mise_xcode_exit_"
 
+-- Where macOS keeps the user's temporary files.
+local temporary_folder = "/var/folders/xx/T/"
+
 -- Shell words --------------------------------------------------------------
 
 -- Splits a command at a separator such as " && " or " | ", outside quotes.
@@ -138,6 +141,14 @@ World.__index = World
 --   runtimes  simulator runtimes installed on the Mac:
 --             { platform = "iOS", version = "27.2", build = "23C54" }, with
 --             `state` when it isn't "Ready"
+--   simulators  Apple's list of simulators to download, which is empty and
+--             not needed to download one if not given:
+--             { platform = "iOS", version = "17.5", build = "21F79" }, with
+--             `name` when it isn't a release's, `architectures` such as
+--             '["arm64"]' when the list has them, and `max_xcode` and
+--             `max_macos` for the last ones it is for. false when it can't be
+--             downloaded.
+--   macos     the version of macOS (default "27.0")
 --   prints    what xcodebuild and simctl print instead when asked what is
 --             installed, by command, such as
 --             { ["simctl runtime list"] = "not JSON" }, or false to fail
@@ -202,6 +213,9 @@ function mac.new(description)
     }
   end
   world.runtimes = description.runtimes or {}
+  world.simulators = description.simulators
+  world.macos = description.macos or "27.0"
+  world.lists = {}
   world.prints = description.prints or {}
   world.read_only = {}
   for _, folder in ipairs(description.read_only or {}) do
@@ -391,8 +405,8 @@ end
 -- working directory for the commands after it.
 function World:simple(argv, mode, cwd)
   local env = {}
-  while argv[1] ~= nil and argv[1]:match("^[%u_]+=") do
-    local name, value = argv[1]:match("^([%u_]+)=(.*)$")
+  while argv[1] ~= nil and argv[1]:match("^[%a_]+=") do
+    local name, value = argv[1]:match("^([%a_]+)=(.*)$")
     env[name] = value
     table.remove(argv, 1)
   end
@@ -436,7 +450,9 @@ function World:simple(argv, mode, cwd)
     return "", 0, cwd
   elseif program == "rm" then
     for index = 3, #argv do
-      if self:remove(argv[index]) and argv[2] == "-rf" then
+      -- Temporary folders are the plugin's own business.
+      local temporary = argv[index]:find(temporary_folder, 1, true) == 1
+      if self:remove(argv[index]) and argv[2] == "-rf" and not temporary then
         self:record("$ rm -rf " .. argv[index])
       end
     end
@@ -486,7 +502,29 @@ function World:simple(argv, mode, cwd)
   elseif program == "/usr/bin/getconf" then
     return "/var/folders/xx/C/\n", 0, cwd
   elseif program == "/usr/bin/sw_vers" then
-    return "25A354\n", 0, cwd
+    return (argv[2] == "-productVersion" and self.macos or "25A354") .. "\n", 0, cwd
+  elseif program == "/usr/bin/mktemp" then
+    -- mktemp -d -t PREFIX makes a folder in the user's temporary folder.
+    local folder = temporary_folder .. argv[4] .. ".Ab1"
+    self.paths[folder] = "dir"
+    return folder .. "\n", 0, cwd
+  elseif program == "/usr/bin/curl" then
+    if self.simulators == false then
+      return "", 6, cwd
+    end
+    local path = argv[6]
+    self.lists[path] = {}
+    for index, simulator in ipairs(self.simulators or {}) do
+      local copy = {}
+      for key, value in pairs(simulator) do
+        copy[key] = value
+      end
+      self.lists[path][index] = copy
+    end
+    self.paths[path] = "file"
+    return "", 0, cwd
+  elseif program == "/usr/bin/plutil" then
+    return self:plutil(argv, cwd)
   elseif program == "/usr/bin/env" then
     local inner = {}
     for index = 2, #argv do
@@ -574,6 +612,76 @@ local simulators = {
   visionOS = { identifier = "com.apple.platform.xrsimulator", sdk = "xros" },
 }
 
+-- plutil on a copy of Apple's list of simulators: -convert json -o - prints
+-- it, and -insert <place in the list> -json <value> changes it.
+function World:plutil(argv, cwd)
+  local list = self.lists[argv[#argv]]
+  if argv[2] == "-insert" then
+    local index = argv[3]:match("^downloadables%.(%d+)%.architectures$")
+    list[index + 1].architectures = argv[5]
+    return "", 0, cwd
+  end
+  local entries = {}
+  for _, simulator in ipairs(list) do
+    local limits = {}
+    if simulator.max_xcode ~= nil then
+      table.insert(limits, '"maxXcodeVersion": "' .. simulator.max_xcode .. '"')
+    end
+    if simulator.max_macos ~= nil then
+      table.insert(limits, '"maxHostVersion": "' .. simulator.max_macos .. '"')
+    end
+    table.insert(
+      entries,
+      string.format(
+        '{"name": "%s", "platform": "com.apple.platform.%s", "simulatorVersion": {"version": "%s", "buildUpdate": "%s"}%s%s}',
+        simulator.name or (simulator.platform .. " " .. simulator.version .. " Simulator Runtime"),
+        simulators[simulator.platform].sdk,
+        simulator.version,
+        simulator.build,
+        #limits > 0 and (', "hostRequirements": {' .. table.concat(limits, ", ") .. "}") or "",
+        simulator.architectures and (', "architectures": ' .. simulator.architectures) or ""
+      )
+    )
+  end
+  return '{"downloadables": [' .. table.concat(entries, ", ") .. "]}", 0, cwd
+end
+
+-- The temporary files that are still there.
+function World:temporary_files()
+  local left = {}
+  for path in pairs(self.paths) do
+    if path:find(temporary_folder, 1, true) == 1 then
+      table.insert(left, path)
+    end
+  end
+  return left
+end
+
+-- What `xcodebuild -downloadPlatform` finds in Apple's list, or in the list
+-- DVTDownloadableIndex names. Xcode 27 looks for an entry with the
+-- architectures it wants, which are arm64 alone unless it's told otherwise,
+-- so it never finds one without any.
+function World:downloadable(app, platform, version, variant, list_url)
+  local list = self.simulators
+  if list_url ~= nil then
+    local path = list_url:gsub("^file://", ""):gsub("%%(%x%x)", function(code)
+      return string.char(tonumber(code, 16))
+    end)
+    list = self.lists[path]
+  end
+  local wanted = variant == "universal" and '["arm64","x86_64"]' or '["arm64"]'
+  for _, simulator in ipairs(list) do
+    if
+      simulator.platform == platform
+      and (simulator.version == version or simulator.build == version)
+      and (tonumber(app.build:match("^%d+")) < 27 or simulator.architectures == wanted)
+    then
+      return simulator
+    end
+  end
+  return nil
+end
+
 -- xcodebuild: whether Xcode is set up, its components, and downloads.
 function World:xcodebuild(argv, env, cwd)
   local app = self:app_for(env.DEVELOPER_DIR)
@@ -629,6 +737,13 @@ function World:xcodebuild(argv, env, cwd)
     self:record("$ " .. line(shown))
     -- Without -buildVersion, the runtime this Xcode's SDK uses.
     local version, build = argv[5], nil
+    if version ~= nil and self.simulators then
+      local simulator = self:downloadable(app, argv[3], version, argv[7], env.DVTDownloadableIndex)
+      if simulator == nil then
+        return argv[3] .. " " .. version .. " is not available for download.\n", 1, cwd
+      end
+      version, build = simulator.version, simulator.build
+    end
     for sdk_name, sdk in pairs(app.sdks) do
       if sdk_name == simulators[argv[3]].sdk and version == nil then
         version, build = sdk.version, sdk.runtime
