@@ -500,16 +500,23 @@ local function installed_runtimes(developer_dir)
   return simctl_json(developer_dir, { "list", "-j" })
 end
 
+local function find_runtime_build(runtimes, known, version)
+  if type(runtimes) ~= "table" then
+    return nil
+  end
+  for _, runtime in pairs(runtimes) do
+    if runtime.platformIdentifier == known.simulator and runtime.version == version and runtime.state == "Ready" then
+      return runtime.build
+    end
+  end
+  return nil
+end
+
 -- Returns the build of the ready runtime with exactly this version, such as
 -- "26.0", or nil.
 local function runtime_build_for_version(developer_dir, known, version)
   local ok, build = pcall(function()
-    for _, runtime in pairs(installed_runtimes(developer_dir)) do
-      if runtime.platformIdentifier == known.simulator and runtime.version == version and runtime.state == "Ready" then
-        return runtime.build
-      end
-    end
-    return nil
+    return find_runtime_build(installed_runtimes(developer_dir), known, version)
   end)
   return ok and build or nil
 end
@@ -537,6 +544,25 @@ local components = {
   devicesupport = "Device Support",
 }
 
+local function platform_match(matches, runtimes, known)
+  if type(matches) ~= "table" then
+    return nil, nil
+  end
+  for sdk, match in pairs(matches) do
+    if sdk:sub(1, #known.sdk) == known.sdk then
+      if type(runtimes) == "table" then
+        for _, runtime in pairs(runtimes) do
+          if runtime.build == match.chosenRuntimeBuild and runtime.state == "Ready" then
+            return match.sdkVersion, runtime.build
+          end
+        end
+      end
+      return match.sdkVersion, nil
+    end
+  end
+  return nil, nil
+end
+
 -- Returns the SDK version this Xcode has for a platform, and the build of the
 -- simulator runtime it would use if that is installed. simctl names a runtime
 -- for every SDK even when it is missing, so the build is checked against the
@@ -545,17 +571,7 @@ local function platform_status(developer_dir, known)
   local ok, sdk_version, installed_build = pcall(function()
     local matches = simctl_json(developer_dir, { "match", "list", "-j" })
     local runtimes = installed_runtimes(developer_dir)
-    for sdk, match in pairs(matches) do
-      if sdk:sub(1, #known.sdk) == known.sdk then
-        for _, runtime in pairs(runtimes) do
-          if runtime.build == match.chosenRuntimeBuild and runtime.state == "Ready" then
-            return match.sdkVersion, runtime.build
-          end
-        end
-        return match.sdkVersion, nil
-      end
-    end
-    return nil, nil
+    return platform_match(matches, runtimes, known)
   end)
   if not ok then
     return nil, nil
@@ -594,6 +610,62 @@ local function parse_platform(entry)
   local platform, runtime_version = entry:match("^([^@]+)@(.+)$")
   platform = platform or entry
   return platforms[platform:lower()], platform, runtime_version
+end
+
+-- Returns the names of requested platforms and components that are not
+-- installed, or are newer than this Xcode supports (so PostInstall reports why).
+function install.missing_extras(developer_dir, options)
+  local missing = {}
+  local requested_platforms = option_list(options.platforms)
+  local requested_components = option_list(options.components)
+
+  if #requested_platforms > 0 then
+    local ok_matches, matches = pcall(simctl_json, developer_dir, { "match", "list", "-j" })
+    local ok_runtimes, runtimes = pcall(installed_runtimes, developer_dir)
+    if not ok_matches or type(matches) ~= "table" then
+      matches = nil
+    end
+    if not ok_runtimes or type(runtimes) ~= "table" then
+      runtimes = nil
+    end
+
+    for _, entry in ipairs(requested_platforms) do
+      local known, _, runtime_version = parse_platform(entry)
+      -- Unknown platform names cannot be checked via simctl.
+      if known ~= nil then
+        local display = known.name
+        local sdk_version, matched_build = platform_match(matches, runtimes, known)
+        if runtime_version ~= nil then
+          local name = display .. " " .. runtime_version .. " Simulator"
+          if sdk_version ~= nil and version_is_newer(runtime_version, sdk_version) then
+            table.insert(missing, name)
+          elseif find_runtime_build(runtimes, known, runtime_version) == nil then
+            table.insert(missing, name)
+          end
+        else
+          local name = display .. (sdk_version and (" " .. sdk_version) or "") .. " Simulator"
+          if matched_build == nil then
+            table.insert(missing, name)
+          end
+        end
+      end
+    end
+  end
+
+  for _, component in ipairs(requested_components) do
+    local name = components[component:lower()] or component
+    local installed = component_status(developer_dir, component)
+    if not installed then
+      table.insert(missing, name)
+    end
+  end
+
+  return missing
+end
+
+function install.developer_dir_build(developer_dir)
+  local bundle_path = developer_dir:match("^(.*%.app)/Contents/Developer$") or developer_dir:match("^(.*%.app)$")
+  return (bundle_path and bundle_build(bundle_path)) or "unknown"
 end
 
 -- Runs an xcodebuild download in a pseudo-terminal so it reports progress.

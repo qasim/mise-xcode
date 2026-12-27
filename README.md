@@ -114,7 +114,7 @@ xcode = {
 - `install_dir`: where Xcode is installed. Defaults to `/Applications`, or `search_path` if you set one.
 - `install = false`: only select an Xcode that's already installed.
 
-Platforms and components added later need `mise install --force xcode`.
+If you add platforms or components later, run `mise install` to download them.
 
 ## Troubleshooting
 

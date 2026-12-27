@@ -234,6 +234,10 @@ function World:exists(path)
   if self.paths[path] ~= nil or self.apps[path] ~= nil or self.archives[path] ~= nil then
     return true
   end
+  local app, bundle = self:app_for(path)
+  if app ~= nil and path == bundle .. "/Contents/Developer" then
+    return true
+  end
   local prefix = path .. "/"
   for _, list in ipairs({ self.paths, self.apps, self.archives }) do
     for key in pairs(list) do
@@ -526,6 +530,9 @@ function World:xcodebuild(argv, env, cwd)
     return string.format('{"status": "%s", "buildVersion": "%s"}', status, component.build), 0, cwd
   elseif flag == "-downloadComponent" then
     self:record("$ xcodebuild -downloadComponent " .. argv[3])
+    if app.components[argv[3]] == nil then
+      return "", 1, cwd
+    end
     app.components[argv[3]].installed = true
     return "", 0, cwd
   elseif flag == "-downloadPlatform" then
@@ -535,13 +542,16 @@ function World:xcodebuild(argv, env, cwd)
     end
     self:record("$ " .. line(shown))
     -- Without -buildVersion, the runtime this Xcode's SDK uses.
-    local version, build = argv[5], nil
-    for sdk_name, sdk in pairs(app.sdks) do
-      if sdk_name == simulators[argv[3]].sdk and version == nil then
-        version, build = sdk.version, sdk.runtime
+    local simulator = simulators[argv[3]]
+    if simulator ~= nil then
+      local version, build = argv[5], nil
+      for sdk_name, sdk in pairs(app.sdks) do
+        if sdk_name == simulator.sdk and version == nil then
+          version, build = sdk.version, sdk.runtime
+        end
       end
+      table.insert(self.runtimes, { platform = argv[3], version = version, build = build or ("runtime-" .. version) })
     end
-    table.insert(self.runtimes, { platform = argv[3], version = version, build = build or ("runtime-" .. version) })
     return "", 0, cwd
   end
   error("The fake Mac does not know this xcodebuild command: " .. line(argv), 0)
@@ -838,6 +848,7 @@ end
 local hook_files = {
   Available = "available",
   EnvKeys = "env_keys",
+  MiseInstallSatisfied = "mise_install_satisfied",
   ParseLegacyFile = "parse_legacy_file",
   PostInstall = "post_install",
   PreInstall = "pre_install",
