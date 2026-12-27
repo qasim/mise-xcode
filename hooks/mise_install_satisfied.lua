@@ -16,7 +16,16 @@ function PLUGIN:MiseInstallSatisfied(ctx)
     return { satisfied = false, reason = "Xcode installation is not linked" }
   end
 
-  local missing = install.missing_extras(developer_dir, options)
+  -- When this hook fails, mise shows why as a warning and keeps the install.
+  install.require_known_platforms(options)
+  local ok, missing = pcall(install.missing_extras, developer_dir, options, ctx.version)
+  if not ok then
+    -- The tools of an Xcode that isn't set up yet fail. PostInstall sets it up.
+    if install.needs_setup(developer_dir) then
+      return { satisfied = false, reason = "Xcode is not set up" }
+    end
+    error(missing, 0)
+  end
   if #missing > 0 then
     return {
       satisfied = false,

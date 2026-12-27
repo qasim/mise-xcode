@@ -123,9 +123,14 @@ World.__index = World
 --             sdks = { iphoneos = { version = "27.2", runtime = "23C54" } },
 --             components = { metalToolchain = { build = "17C48" } } }
 --             An SDK names the simulator runtime it uses; a component is
---             missing until `installed = true` or it's downloaded.
+--             missing until `installed = true` or it's downloaded. `status`
+--             is what xcodebuild reports for it instead. Until an app is set
+--             up, its tools fail.
 --   runtimes  simulator runtimes installed on the Mac:
 --             { platform = "iOS", version = "27.2", build = "23C54" }
+--   prints    what xcodebuild and simctl print instead when asked what is
+--             installed, by command, such as
+--             { ["simctl runtime list"] = "not JSON" }, or false to fail
 --   read_only folders the user can't write to
 --   selected  the app xcode-select points at
 --   xcodes    nil when xcodes is missing and mise cannot install it, else:
@@ -183,6 +188,7 @@ function mac.new(description)
     }
   end
   world.runtimes = description.runtimes or {}
+  world.prints = description.prints or {}
   world.read_only = {}
   for _, folder in ipairs(description.read_only or {}) do
     world.read_only[folder] = true
@@ -522,18 +528,33 @@ function World:xcodebuild(argv, env, cwd)
   if flag == "-checkFirstLaunchStatus" then
     return "", (app and app.set_up) and 0 or 69, cwd
   elseif flag == "-showComponent" then
+    if not app.set_up then
+      return "", 69, cwd
+    end
+    local printed = self.prints["xcodebuild -showComponent"]
+    if printed ~= nil then
+      return printed or "", printed and 0 or 1, cwd
+    end
     local component = app.components[argv[3]]
     if component == nil then
-      return "", 1, cwd
+      -- "Unknown component type"
+      return "", 70, cwd
     end
-    local status = component.installed and "installed" or "uninstalled"
+    if argv[3] == "deviceSupport" then
+      return string.format('{"forXcodeVersion": "%s", "status": "%s"}', app.build, component.status), 0, cwd
+    end
+    local status = component.status or (component.installed and "installed" or "uninstalled")
     return string.format('{"status": "%s", "buildVersion": "%s"}', status, component.build), 0, cwd
   elseif flag == "-downloadComponent" then
     self:record("$ xcodebuild -downloadComponent " .. argv[3])
-    if app.components[argv[3]] == nil then
-      return "", 1, cwd
+    local component = app.components[argv[3]]
+    if argv[3] == "deviceSupport" then
+      -- It's a package that needs an administrator, so it's only downloaded.
+      component.status = "Downloaded and will install on next xcode launch, "
+        .. "or with `xcodebuild -runFirstLaunch -checkForNewerComponents`"
+    else
+      component.installed, component.status = true, nil
     end
-    app.components[argv[3]].installed = true
     return "", 0, cwd
   elseif flag == "-downloadPlatform" then
     local shown = { "xcodebuild" }
@@ -542,16 +563,13 @@ function World:xcodebuild(argv, env, cwd)
     end
     self:record("$ " .. line(shown))
     -- Without -buildVersion, the runtime this Xcode's SDK uses.
-    local simulator = simulators[argv[3]]
-    if simulator ~= nil then
-      local version, build = argv[5], nil
-      for sdk_name, sdk in pairs(app.sdks) do
-        if sdk_name == simulator.sdk and version == nil then
-          version, build = sdk.version, sdk.runtime
-        end
+    local version, build = argv[5], nil
+    for sdk_name, sdk in pairs(app.sdks) do
+      if sdk_name == simulators[argv[3]].sdk and version == nil then
+        version, build = sdk.version, sdk.runtime
       end
-      table.insert(self.runtimes, { platform = argv[3], version = version, build = build or ("runtime-" .. version) })
     end
+    table.insert(self.runtimes, { platform = argv[3], version = version, build = build or ("runtime-" .. version) })
     return "", 0, cwd
   end
   error("The fake Mac does not know this xcodebuild command: " .. line(argv), 0)
@@ -560,6 +578,13 @@ end
 -- xcrun simctl runtime list -j, and match list -j.
 function World:simctl(argv, env, cwd)
   local app = self:app_for(env.DEVELOPER_DIR)
+  if not app.set_up then
+    return "", 69, cwd
+  end
+  local printed = self.prints["simctl runtime " .. (argv[4] == "match" and "match list" or argv[4])]
+  if printed ~= nil then
+    return printed or "", printed and 0 or 1, cwd
+  end
   local entries = {}
   if argv[4] == "list" then
     for index, runtime in ipairs(self.runtimes) do
