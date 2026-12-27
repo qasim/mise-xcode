@@ -1,8 +1,8 @@
 -- A fake Mac for running the plugin's hooks in tests.
 --
 -- The plugin reaches the outside world only through mise's modules (cmd, file,
--- http, json) and a few Lua functions (print, io.popen, os.execute,
--- os.getenv). This replaces them with a world described in a test: the Xcode apps
+-- http, json) and a few Lua functions (print, io.open, io.popen, os.execute,
+-- os.getenv, os.time). This replaces them with a world described in a test: the Xcode apps
 -- on disk, the selected one, the releases qasim/Xcode lists, and what xcodes
 -- knows.
 -- Shell commands are understood as far as the plugin uses them; any other
@@ -22,9 +22,19 @@ mac.releases_url = "https://raw.githubusercontent.com/qasim/Xcode/main/releases.
 
 -- mise's modules, which the fake Mac provides.
 local mise_modules = { "cmd", "file", "http", "json" }
-local originals = { print = print, popen = io.popen, execute = os.execute, getenv = os.getenv }
+local originals = {
+  print = print,
+  popen = io.popen,
+  open = io.open,
+  execute = os.execute,
+  getenv = os.getenv,
+  time = os.time,
+}
 
 local exit_marker = "__mise_xcode_exit_"
+
+-- Where macOS keeps the user's temporary files.
+local temporary_folder = "/var/folders/xx/T/"
 
 -- Shell words --------------------------------------------------------------
 
@@ -123,9 +133,25 @@ World.__index = World
 --             sdks = { iphoneos = { version = "27.2", runtime = "23C54" } },
 --             components = { metalToolchain = { build = "17C48" } } }
 --             An SDK names the simulator runtime it uses; a component is
---             missing until `installed = true` or it's downloaded.
+--             missing until `installed = true` or it's downloaded. `status`
+--             is what xcodebuild reports for it instead. Until an app is set
+--             up, its tools fail. For Device Support, `update` is where
+--             Apple's update for this Xcode is: "available", "downloaded" or
+--             "installed", or nil when there is none.
 --   runtimes  simulator runtimes installed on the Mac:
---             { platform = "iOS", version = "27.2", build = "23C54" }
+--             { platform = "iOS", version = "27.2", build = "23C54" }, with
+--             `state` when it isn't "Ready"
+--   simulators  Apple's list of simulators to download, which is empty and
+--             not needed to download one if not given:
+--             { platform = "iOS", version = "17.5", build = "21F79" }, with
+--             `name` when it isn't a release's, `architectures` such as
+--             '["arm64"]' when the list has them, and `max_xcode` and
+--             `max_macos` for the last ones it is for. false when it can't be
+--             downloaded.
+--   macos     the version of macOS (default "27.0")
+--   prints    what xcodebuild and simctl print instead when asked what is
+--             installed, by command, such as
+--             { ["simctl runtime list"] = "not JSON" }, or false to fail
 --   read_only folders the user can't write to
 --   selected  the app xcode-select points at
 --   xcodes    nil when xcodes is missing and mise cannot install it, else:
@@ -144,10 +170,12 @@ World.__index = World
 --             was signed) and `fails = true` (its download fails).
 --   terminal    whether someone can answer prompts (default false)
 --   sudo_cached whether sudo would run without asking (default true)
+--   sudo_fails  whether what sudo runs fails (default false)
 --   stream      whether mise has cmd.stream (default true)
 --   os          the system mise reports, such as "linux" (default "darwin")
 --   env         environment variables
---   files       file contents by path, for file.read
+--   files       file contents by path, for file.read and io.open
+--   now         the time, in seconds
 --   http        response bodies by URL, for http.get
 function mac.new(description)
   description = description or {}
@@ -160,12 +188,14 @@ function mac.new(description)
     xcodes = description.xcodes,
     terminal = description.terminal or false,
     sudo_cached = description.sudo_cached ~= false,
+    sudo_fails = description.sudo_fails or false,
     stream = description.stream ~= false,
     files = description.files or {},
     http = description.http or {},
     env = description.env or {},
     home = "/Users/me",
     os = description.os or "darwin",
+    now = description.now or 1000000,
   }, World)
   world:publish(description.releases or {})
   world.env.HOME = world.env.HOME or world.home
@@ -183,6 +213,10 @@ function mac.new(description)
     }
   end
   world.runtimes = description.runtimes or {}
+  world.simulators = description.simulators
+  world.macos = description.macos or "27.0"
+  world.lists = {}
+  world.prints = description.prints or {}
   world.read_only = {}
   for _, folder in ipairs(description.read_only or {}) do
     world.read_only[folder] = true
@@ -234,6 +268,24 @@ function World:exists(path)
   if self.paths[path] ~= nil or self.apps[path] ~= nil or self.archives[path] ~= nil then
     return true
   end
+  local app, bundle = self:app_for(path)
+  if app ~= nil and path == bundle .. "/Contents/Developer" then
+    return true
+  end
+  if app ~= nil and path == bundle .. "/Contents/version.plist" then
+    return true
+  end
+  for _, runtime in ipairs(self.runtimes) do
+    if path == self:runtime_path(runtime) then
+      return true
+    end
+  end
+  for _, other in pairs(self.apps) do
+    local toolchain = other.components and other.components.metalToolchain
+    if toolchain ~= nil and toolchain.installed and path == self:toolchain_path(toolchain) then
+      return true
+    end
+  end
   local prefix = path .. "/"
   for _, list in ipairs({ self.paths, self.apps, self.archives }) do
     for key in pairs(list) do
@@ -243,6 +295,15 @@ function World:exists(path)
     end
   end
   return false
+end
+
+-- Where macOS keeps simulator runtimes and Metal toolchains.
+function World:runtime_path(runtime)
+  return "/Library/Developer/CoreSimulator/Images/" .. runtime.build .. ".dmg"
+end
+
+function World:toolchain_path(toolchain)
+  return "/System/Library/AssetsV2/com_apple_MobileAsset_MetalToolchain/" .. toolchain.build .. ".asset/AssetData"
 end
 
 function World:children(directory)
@@ -344,8 +405,8 @@ end
 -- working directory for the commands after it.
 function World:simple(argv, mode, cwd)
   local env = {}
-  while argv[1] ~= nil and argv[1]:match("^[%u_]+=") do
-    local name, value = argv[1]:match("^([%u_]+)=(.*)$")
+  while argv[1] ~= nil and argv[1]:match("^[%a_]+=") do
+    local name, value = argv[1]:match("^([%a_]+)=(.*)$")
     env[name] = value
     table.remove(argv, 1)
   end
@@ -389,7 +450,9 @@ function World:simple(argv, mode, cwd)
     return "", 0, cwd
   elseif program == "rm" then
     for index = 3, #argv do
-      if self:remove(argv[index]) and argv[2] == "-rf" then
+      -- Temporary folders are the plugin's own business.
+      local temporary = argv[index]:find(temporary_folder, 1, true) == 1
+      if self:remove(argv[index]) and argv[2] == "-rf" and not temporary then
         self:record("$ rm -rf " .. argv[index])
       end
     end
@@ -418,12 +481,50 @@ function World:simple(argv, mode, cwd)
       return "", 1, cwd
     end
     return table.concat(self:children(argv[3]), "\n"), 0, cwd
+  elseif program == "/usr/bin/stat" then
+    -- stat -f FORMAT <path...> prints a line for each path, and fails when
+    -- one doesn't exist. Another Xcode's version.plist has another time.
+    local lines = {}
+    for index = 4, #argv do
+      if not self:exists(argv[index]) then
+        return table.concat(lines, "\n"), 1, cwd
+      end
+      local app = argv[index]:match("/version%.plist$") and self:app_for(argv[index])
+      local modified = app and app.build:gsub("%a", string.byte) or "1700000000"
+      table.insert(lines, (argv[3]:gsub("%%(%a)", { m = modified, N = argv[index] })))
+    end
+    return table.concat(lines, "\n") .. "\n", 0, cwd
+  elseif program == "/usr/bin/id" then
+    -- id -P prints the account as passwd lists it.
+    return "me:********:501:20::0:0:Me:" .. self.home .. ":/bin/zsh\n", 0, cwd
   elseif program == "touch" then
     return "", 0, cwd
   elseif program == "/usr/bin/getconf" then
     return "/var/folders/xx/C/\n", 0, cwd
   elseif program == "/usr/bin/sw_vers" then
-    return "25A354\n", 0, cwd
+    return (argv[2] == "-productVersion" and self.macos or "25A354") .. "\n", 0, cwd
+  elseif program == "/usr/bin/mktemp" then
+    -- mktemp -d -t PREFIX makes a folder in the user's temporary folder.
+    local folder = temporary_folder .. argv[4] .. ".Ab1"
+    self.paths[folder] = "dir"
+    return folder .. "\n", 0, cwd
+  elseif program == "/usr/bin/curl" then
+    if self.simulators == false then
+      return "", 6, cwd
+    end
+    local path = argv[6]
+    self.lists[path] = {}
+    for index, simulator in ipairs(self.simulators or {}) do
+      local copy = {}
+      for key, value in pairs(simulator) do
+        copy[key] = value
+      end
+      self.lists[path][index] = copy
+    end
+    self.paths[path] = "file"
+    return "", 0, cwd
+  elseif program == "/usr/bin/plutil" then
+    return self:plutil(argv, cwd)
   elseif program == "/usr/bin/env" then
     local inner = {}
     for index = 2, #argv do
@@ -511,6 +612,76 @@ local simulators = {
   visionOS = { identifier = "com.apple.platform.xrsimulator", sdk = "xros" },
 }
 
+-- plutil on a copy of Apple's list of simulators: -convert json -o - prints
+-- it, and -insert <place in the list> -json <value> changes it.
+function World:plutil(argv, cwd)
+  local list = self.lists[argv[#argv]]
+  if argv[2] == "-insert" then
+    local index = argv[3]:match("^downloadables%.(%d+)%.architectures$")
+    list[index + 1].architectures = argv[5]
+    return "", 0, cwd
+  end
+  local entries = {}
+  for _, simulator in ipairs(list) do
+    local limits = {}
+    if simulator.max_xcode ~= nil then
+      table.insert(limits, '"maxXcodeVersion": "' .. simulator.max_xcode .. '"')
+    end
+    if simulator.max_macos ~= nil then
+      table.insert(limits, '"maxHostVersion": "' .. simulator.max_macos .. '"')
+    end
+    table.insert(
+      entries,
+      string.format(
+        '{"name": "%s", "platform": "com.apple.platform.%s", "simulatorVersion": {"version": "%s", "buildUpdate": "%s"}%s%s}',
+        simulator.name or (simulator.platform .. " " .. simulator.version .. " Simulator Runtime"),
+        simulators[simulator.platform].sdk,
+        simulator.version,
+        simulator.build,
+        #limits > 0 and (', "hostRequirements": {' .. table.concat(limits, ", ") .. "}") or "",
+        simulator.architectures and (', "architectures": ' .. simulator.architectures) or ""
+      )
+    )
+  end
+  return '{"downloadables": [' .. table.concat(entries, ", ") .. "]}", 0, cwd
+end
+
+-- The temporary files that are still there.
+function World:temporary_files()
+  local left = {}
+  for path in pairs(self.paths) do
+    if path:find(temporary_folder, 1, true) == 1 then
+      table.insert(left, path)
+    end
+  end
+  return left
+end
+
+-- What `xcodebuild -downloadPlatform` finds in Apple's list, or in the list
+-- DVTDownloadableIndex names. Xcode 27 looks for an entry with the
+-- architectures it wants, which are arm64 alone unless it's told otherwise,
+-- so it never finds one without any.
+function World:downloadable(app, platform, version, variant, list_url)
+  local list = self.simulators
+  if list_url ~= nil then
+    local path = list_url:gsub("^file://", ""):gsub("%%(%x%x)", function(code)
+      return string.char(tonumber(code, 16))
+    end)
+    list = self.lists[path]
+  end
+  local wanted = variant == "universal" and '["arm64","x86_64"]' or '["arm64"]'
+  for _, simulator in ipairs(list) do
+    if
+      simulator.platform == platform
+      and (simulator.version == version or simulator.build == version)
+      and (tonumber(app.build:match("^%d+")) < 27 or simulator.architectures == wanted)
+    then
+      return simulator
+    end
+  end
+  return nil
+end
+
 -- xcodebuild: whether Xcode is set up, its components, and downloads.
 function World:xcodebuild(argv, env, cwd)
   local app = self:app_for(env.DEVELOPER_DIR)
@@ -518,15 +689,45 @@ function World:xcodebuild(argv, env, cwd)
   if flag == "-checkFirstLaunchStatus" then
     return "", (app and app.set_up) and 0 or 69, cwd
   elseif flag == "-showComponent" then
+    if not app.set_up then
+      return "", 69, cwd
+    end
+    local printed = self.prints["xcodebuild -showComponent"]
+    if printed ~= nil then
+      return printed or "", printed and 0 or 1, cwd
+    end
     local component = app.components[argv[3]]
     if component == nil then
-      return "", 1, cwd
+      -- "Unknown component type"
+      return "", 70, cwd
     end
-    local status = component.installed and "installed" or "uninstalled"
-    return string.format('{"status": "%s", "buildVersion": "%s"}', status, component.build), 0, cwd
+    if argv[3] == "deviceSupport" then
+      if component.update == "available" then
+        -- xcodebuild crashes looking for a package that isn't downloaded.
+        return "Fatal error: 'try!' expression unexpectedly raised an error: Error Domain=NSCocoaErrorDomain Code=260 "
+          .. '"The file “XcodeSystemResources.pkg” couldn’t be opened because there is no such file."',
+          133,
+          cwd
+      end
+      local status = component.status
+        or (component.update == "installed" and "Up-to-date")
+        or (component.update == "downloaded" and "Downloaded and will install on next xcode launch, or with `xcodebuild -runFirstLaunch -checkForNewerComponents`")
+        or "No updates"
+      return string.format('{"forXcodeVersion": "%s", "status": "%s"}', app.build, status), 0, cwd
+    end
+    local status = component.status or (component.installed and "installed" or "uninstalled")
+    local path = component.installed and string.format(', "assetPath": "%s"', self:toolchain_path(component)) or ""
+    return string.format('{"status": "%s", "buildVersion": "%s"%s}', status, component.build, path), 0, cwd
   elseif flag == "-downloadComponent" then
     self:record("$ xcodebuild -downloadComponent " .. argv[3])
-    app.components[argv[3]].installed = true
+    local component = app.components[argv[3]]
+    if argv[3] == "deviceSupport" then
+      -- It's a package that needs an administrator, so it's only downloaded.
+      -- A Mac that already has what is in it needs nothing more.
+      component.update = component.on_disk and "installed" or "downloaded"
+    else
+      component.installed, component.status = true, nil
+    end
     return "", 0, cwd
   elseif flag == "-downloadPlatform" then
     local shown = { "xcodebuild" }
@@ -536,6 +737,13 @@ function World:xcodebuild(argv, env, cwd)
     self:record("$ " .. line(shown))
     -- Without -buildVersion, the runtime this Xcode's SDK uses.
     local version, build = argv[5], nil
+    if version ~= nil and self.simulators then
+      local simulator = self:downloadable(app, argv[3], version, argv[7], env.DVTDownloadableIndex)
+      if simulator == nil then
+        return argv[3] .. " " .. version .. " is not available for download.\n", 1, cwd
+      end
+      version, build = simulator.version, simulator.build
+    end
     for sdk_name, sdk in pairs(app.sdks) do
       if sdk_name == simulators[argv[3]].sdk and version == nil then
         version, build = sdk.version, sdk.runtime
@@ -550,17 +758,26 @@ end
 -- xcrun simctl runtime list -j, and match list -j.
 function World:simctl(argv, env, cwd)
   local app = self:app_for(env.DEVELOPER_DIR)
+  if not app.set_up then
+    return "", 69, cwd
+  end
+  local printed = self.prints["simctl runtime " .. (argv[4] == "match" and "match list" or argv[4])]
+  if printed ~= nil then
+    return printed or "", printed and 0 or 1, cwd
+  end
   local entries = {}
   if argv[4] == "list" then
     for index, runtime in ipairs(self.runtimes) do
       table.insert(
         entries,
         string.format(
-          '"runtime-%d": {"platformIdentifier": "%s", "version": "%s", "build": "%s", "state": "Ready"}',
+          '"runtime-%d": {"platformIdentifier": "%s", "version": "%s", "build": "%s", "state": "%s", "path": "%s"}',
           index,
           simulators[runtime.platform].identifier,
           runtime.version,
-          runtime.build
+          runtime.build,
+          runtime.state or "Ready",
+          self:runtime_path(runtime)
         )
       )
     end
@@ -602,7 +819,8 @@ function World:expand(archive, cwd, tool)
   return "", 0, cwd
 end
 
--- Runs a command as root. The first-launch setup is recorded command by command.
+-- Runs a command as root. Scripts are recorded command by command. HOME is
+-- the user's, but xcodebuild uses root's own home folder.
 function World:sudo(argv, mode, cwd)
   if argv[2] == "-n" and argv[3] == "true" then
     return "", self.sudo_cached and 0 or 1, cwd
@@ -612,6 +830,22 @@ function World:sudo(argv, mode, cwd)
     return "", 1, cwd
   end
   local script = argv[#argv]
+  if self.sudo_fails then
+    return "", 1, cwd
+  end
+  local package = script:match("/usr/sbin/installer' '%-pkg' '([^']+)' '%-target' '/'")
+  if package ~= nil then
+    local build = package:match("^" .. self.home .. "/Library/Developer/Packages/([^/]+)/XcodeSystemResources%.pkg$")
+    self:record("$ sudo installer -pkg " .. package .. " -target /")
+    for _, app in pairs(self.apps) do
+      local support = app.components and app.components.deviceSupport
+      if app.build == build and support ~= nil and support.update == "downloaded" then
+        support.update = "installed"
+        return "", 0, cwd
+      end
+    end
+    return "installer: Error the package path specified was invalid", 1, cwd
+  end
   local developer_dir = script:match("DEVELOPER_DIR=([^']+)'")
   for _, part in ipairs(split_top(script, "; ")) do
     local command = words(part)
@@ -738,7 +972,7 @@ function World:install()
     package.preload[name] = nil
   end
   for name in pairs(package.loaded) do
-    local file = io.open("lib/" .. name .. ".lua")
+    local file = originals.open("lib/" .. name .. ".lua")
     if file ~= nil then
       file:close()
       package.loaded[name] = nil
@@ -825,19 +1059,49 @@ function World:install()
   os.getenv = function(name)
     return world.env[name]
   end
+  os.time = function()
+    return world.now
+  end
+  io.open = function(path, mode)
+    if mode ~= "w" then
+      local content = world.files[path]
+      if content == nil then
+        return nil, path .. ": No such file or directory"
+      end
+      return {
+        read = function()
+          return content
+        end,
+        close = function() end,
+      }
+    end
+    local folder = path:match("^(.*)/[^/]+$")
+    if world.read_only[folder] or not world:exists(folder) then
+      return nil, path .. ": No such file or directory"
+    end
+    world.files[path] = ""
+    return {
+      write = function(_, text)
+        world.files[path] = world.files[path] .. text
+      end,
+      close = function() end,
+    }
+  end
 
   RUNTIME = { osType = world.os, archType = "arm64", pluginDirPath = "/plugins/xcode" }
 end
 
 -- Puts back what install() replaced. The runner calls this after each test.
 function mac.restore()
-  print, io.popen, os.execute, os.getenv = originals.print, originals.popen, originals.execute, originals.getenv
+  print, io.popen, io.open = originals.print, originals.popen, originals.open
+  os.execute, os.getenv, os.time = originals.execute, originals.getenv, originals.time
   RUNTIME, PLUGIN = nil, nil
 end
 
 local hook_files = {
   Available = "available",
   EnvKeys = "env_keys",
+  MiseInstallSatisfied = "mise_install_satisfied",
   ParseLegacyFile = "parse_legacy_file",
   PostInstall = "post_install",
   PreInstall = "pre_install",

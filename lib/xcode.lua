@@ -305,6 +305,24 @@ function xcode.developer_dir_for_install(path)
   return path .. "/Xcode-not-installed"
 end
 
+-- The developer directory an installed version's symlink points to, or nil if
+-- the path is not a link to an existing one. Accepts both
+-- .../Contents/Developer and an .app bundle linked with `mise link`.
+function xcode.installed_developer_dir(path)
+  if not path_is_symlink(path) then
+    return nil
+  end
+  local target = symlink_target(path)
+  if target == nil then
+    return nil
+  end
+  target = target:gsub("/+$", "")
+  if target:match("%.app$") then
+    target = target .. "/Contents/Developer"
+  end
+  return test("-d", target) and target or nil
+end
+
 -- Where a new Xcode is installed: install_dir, else a narrowed search_path,
 -- else /Applications. It is kept inside the search path so the result is found.
 function xcode.install_dir(options)

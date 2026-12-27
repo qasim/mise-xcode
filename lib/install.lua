@@ -7,6 +7,7 @@
 
 local command = require("command")
 local json = require("json")
+local simulators = require("simulators")
 local system = require("system")
 local util = require("util")
 
@@ -66,9 +67,13 @@ function install.option_enabled(value, default)
   return not (normalized == "false" or normalized == "0" or normalized == "no" or normalized == "off")
 end
 
--- A command run with DEVELOPER_DIR set to the given Xcode.
-local function with_developer_dir(developer_dir, words)
+-- A command run with DEVELOPER_DIR set to the given Xcode, and another
+-- environment variable, such as "NAME=value", if given.
+local function with_developer_dir(developer_dir, words, variable)
   local result = { "/usr/bin/env", "DEVELOPER_DIR=" .. developer_dir }
+  if variable ~= nil then
+    table.insert(result, variable)
+  end
   for _, word in ipairs(words) do
     table.insert(result, word)
   end
@@ -77,15 +82,7 @@ end
 
 -- Downloads are kept in mise's cache folder, so `mise cache clear` removes leftovers.
 local function cache_directory(build)
-  local base = os.getenv("MISE_CACHE_DIR")
-  if base == nil or base == "" then
-    local xdg = os.getenv("XDG_CACHE_HOME")
-    if xdg == nil or xdg == "" then
-      xdg = (os.getenv("HOME") or "") .. "/Library/Caches"
-    end
-    base = xdg .. "/mise"
-  end
-  return base .. "/xcode-downloads/" .. build
+  return util.cache_dir() .. "/xcode-downloads/" .. build
 end
 
 -- The last line a command prints, or nil if it fails.
@@ -411,55 +408,58 @@ function install.needs_setup(developer_dir)
   return not first_launch_complete(developer_dir)
 end
 
+-- Returns whether sudo has a password saved. Raises an error that says what to
+-- run if it doesn't and there is no one to ask for it.
+local function require_administrator(failed)
+  if command.succeeds({ system.sudo, "-n", "true" }) then
+    return true
+  elseif not command.has_terminal() then
+    error(failed .. ": it needs an administrator password.\nRun `mise install` yourself in a terminal.", 0)
+  end
+  return false
+end
+
+-- Runs commands as an administrator, and says so.
+--
+--   step    the step number, such as "(1/3) "
+--   doing   what they do, such as "Setting up Xcode 27.2.0"
+--   failed  how errors start, such as "Failed to set up Xcode 27.2.0 (27B52)"
+--   label   what progress lines say, such as "Installing packages"
+local function run_as_administrator(commands, step, doing, failed, label)
+  local password_cached = require_administrator(failed)
+  say(step .. doing .. (password_cached and "" or ", which needs your administrator password"))
+  -- The commands run in one sudo, which asks for the password at most once.
+  -- -n makes sudo fail instead of asking, should the saved password expire
+  -- before this runs without a terminal.
+  local words = { system.sudo, "/bin/sh", "-c", command.script(commands) }
+  if password_cached then
+    table.insert(words, 2, "-n")
+  end
+  if command.with_progress(words, label, step, { terminal = not password_cached }) ~= 0 then
+    -- sudo and the commands print why above.
+    error(failed .. ".\nRun `mise install` to try again.", 0)
+  end
+end
+
 -- Does what Xcode asks for the first time it opens, so its tools work from
 -- the command line without opening it: accepts the license, installs its
 -- first-launch packages, and turns on developer mode, so debugging doesn't
 -- ask for a password. Each step needs an administrator, as it does in Xcode.
 local function run_first_launch(developer_dir, version, build, steps)
-  local script = command.script({
-    with_developer_dir(developer_dir, { system.xcodebuild, "-license", "accept" }),
-    with_developer_dir(developer_dir, { system.xcodebuild, "-runFirstLaunch" }),
-    { system.devtoolssecurity, "-enable" },
-    { system.dseditgroup, "-o", "edit", "-t", "group", "-a", "staff", "_developer" },
-  })
-  local password_cached = command.succeeds({ system.sudo, "-n", "true" })
-  if not password_cached and not command.has_terminal() then
-    error(
-      "Failed to set up Xcode "
-        .. version
-        .. " ("
-        .. build
-        .. "): it needs an administrator password.\nRun `mise install` yourself in a terminal.",
-      0
-    )
-  end
-
-  say(
-    next_step(steps)
-      .. "Setting up Xcode "
-      .. version
-      .. (password_cached and "" or ", which needs your administrator password")
+  local step = next_step(steps)
+  run_as_administrator(
+    {
+      with_developer_dir(developer_dir, { system.xcodebuild, "-license", "accept" }),
+      with_developer_dir(developer_dir, { system.xcodebuild, "-runFirstLaunch" }),
+      { system.devtoolssecurity, "-enable" },
+      { system.dseditgroup, "-o", "edit", "-t", "group", "-a", "staff", "_developer" },
+    },
+    step,
+    "Setting up Xcode " .. version,
+    "Failed to set up Xcode " .. version .. " (" .. build .. ")",
+    "Installing packages"
   )
-  -- The steps run in one sudo, which asks for the password at most once.
-  -- -n makes sudo fail instead of asking, should the saved password expire
-  -- before this runs without a terminal.
-  local code
-  if password_cached then
-    code =
-      command.with_progress({ system.sudo, "-n", "/bin/sh", "-c", script }, "Installing packages", this_step(steps))
-  else
-    code = command.with_progress(
-      { system.sudo, "/bin/sh", "-c", script },
-      "Installing packages",
-      this_step(steps),
-      { terminal = true }
-    )
-  end
-  if code ~= 0 then
-    -- sudo and the setup commands print why above.
-    error("Failed to set up Xcode " .. version .. " (" .. build .. ").\nRun `mise install` to try again.", 0)
-  end
-  say(this_step(steps) .. "Set up Xcode " .. version)
+  say(step .. "Set up Xcode " .. version)
 end
 
 -- Marks the Xcode build as checked so Xcode does not offer to install
@@ -488,48 +488,37 @@ local platforms = {
   visionos = { sdk = "xros", simulator = "com.apple.platform.xrsimulator", name = "visionOS" },
 }
 
-local function simctl_json(developer_dir, words)
-  local simctl = { system.xcrun, "simctl", "runtime" }
-  for _, word in ipairs(words) do
-    table.insert(simctl, word)
-  end
-  return json.decode(command.output(with_developer_dir(developer_dir, simctl), { timeout = 60 }))
+-- Commands that print what is installed as JSON.
+local list_runtimes = { system.xcrun, "simctl", "runtime", "list", "-j" }
+local match_runtimes = { system.xcrun, "simctl", "runtime", "match", "list", "-j" }
+
+local function show_component(component)
+  return { system.xcodebuild, "-showComponent", component, "-json" }
 end
 
-local function installed_runtimes(developer_dir)
-  return simctl_json(developer_dir, { "list", "-j" })
+-- Runs one of them and returns what it prints. Raises an error if it can't.
+local function query(developer_dir, words)
+  local output = command.output(with_developer_dir(developer_dir, words), { timeout = 60, quiet = true })
+  local result = json.decode(output)
+  if type(result) ~= "table" then
+    error("unexpected output", 0)
+  end
+  return result
 end
 
--- Returns the build of the ready runtime with exactly this version, such as
--- "26.0", or nil.
-local function runtime_build_for_version(developer_dir, known, version)
-  local ok, build = pcall(function()
-    for _, runtime in pairs(installed_runtimes(developer_dir)) do
-      if runtime.platformIdentifier == known.simulator and runtime.version == version and runtime.state == "Ready" then
-        return runtime.build
-      end
-    end
-    return nil
-  end)
-  return ok and build or nil
-end
-
--- Compares versions such as "26.0" and "27.2" part by part.
-local function version_is_newer(left, right)
-  local left_parts, right_parts = {}, {}
-  for part in tostring(left):gmatch("%d+") do
-    table.insert(left_parts, tonumber(part))
-  end
-  for part in tostring(right):gmatch("%d+") do
-    table.insert(right_parts, tonumber(part))
-  end
-  for index = 1, math.max(#left_parts, #right_parts) do
-    local left_part, right_part = left_parts[index] or 0, right_parts[index] or 0
-    if left_part ~= right_part then
-      return left_part > right_part
+-- Returns the ready runtime with a version such as "26.0", or a build such as
+-- "23A343", or nil.
+local function find_runtime(runtimes, known, version)
+  for _, runtime in pairs(runtimes) do
+    if
+      runtime.platformIdentifier == known.simulator
+      and runtime.state == "Ready"
+      and (runtime.build == version or util.same_version(runtime.version, version))
+    then
+      return runtime
     end
   end
-  return false
+  return nil
 end
 
 local components = {
@@ -537,53 +526,20 @@ local components = {
   devicesupport = "Device Support",
 }
 
--- Returns the SDK version this Xcode has for a platform, and the build of the
--- simulator runtime it would use if that is installed. simctl names a runtime
--- for every SDK even when it is missing, so the build is checked against the
--- installed runtimes.
-local function platform_status(developer_dir, known)
-  local ok, sdk_version, installed_build = pcall(function()
-    local matches = simctl_json(developer_dir, { "match", "list", "-j" })
-    local runtimes = installed_runtimes(developer_dir)
-    for sdk, match in pairs(matches) do
-      if sdk:sub(1, #known.sdk) == known.sdk then
-        for _, runtime in pairs(runtimes) do
-          if runtime.build == match.chosenRuntimeBuild and runtime.state == "Ready" then
-            return match.sdkVersion, runtime.build
-          end
+-- Returns the SDK version Xcode has for a platform, and the installed runtime
+-- it uses.
+local function platform_match(matches, runtimes, known)
+  for sdk, match in pairs(matches) do
+    if sdk:sub(1, #known.sdk) == known.sdk then
+      for _, runtime in pairs(runtimes) do
+        if runtime.build == match.chosenRuntimeBuild and runtime.state == "Ready" then
+          return match.sdkVersion, runtime
         end
-        return match.sdkVersion, nil
       end
+      return match.sdkVersion, nil
     end
-    return nil, nil
-  end)
-  if not ok then
-    return nil, nil
   end
-  return sdk_version, installed_build
-end
-
--- Returns whether a component is installed and the build this Xcode uses,
--- which xcodebuild reports even before it is downloaded.
-local function component_status(developer_dir, component)
-  local ok, details = pcall(function()
-    return json.decode(
-      command.output(
-        with_developer_dir(developer_dir, { system.xcodebuild, "-showComponent", component, "-json" }),
-        { timeout = 60, quiet = true }
-      )
-    )
-  end)
-  if not ok or type(details) ~= "table" then
-    return false, nil
-  end
-  -- "installedUpdateAvailable" also means installed.
-  local installed = tostring(details.status or ""):sub(1, #"installed") == "installed"
-  return installed, details.buildVersion
-end
-
-function install.extras_count(options)
-  return #option_list(options.platforms) + #option_list(options.components)
+  return nil, nil
 end
 
 -- Splits a platform entry such as "iOS" or "iOS@26.0" into the platform's
@@ -596,81 +552,359 @@ local function parse_platform(entry)
   return platforms[platform:lower()], platform, runtime_version
 end
 
--- Runs an xcodebuild download in a pseudo-terminal so it reports progress.
--- `failed` names the download in the error if it fails.
-local function download_with_xcodebuild(developer_dir, words, name, failed, steps)
-  local download = with_developer_dir(developer_dir, { system.xcodebuild })
-  for _, word in ipairs(words) do
-    table.insert(download, word)
+-- Returns what a platform entry asks for, given what Apple's tools list:
+--
+--   known            the platform's details, or nil for an unknown name
+--   xcodebuild_name  its -downloadPlatform name
+--   version          the exact version asked for, or nil
+--   name             such as "iOS 26.0 Simulator"
+--   sdk_version      the version this Xcode has for the platform
+--   too_new          whether the version asked for is newer than that
+--   runtime          the installed simulator, or nil
+local function find_platform(entry, matches, runtimes)
+  local known, platform, version = parse_platform(entry)
+  local found = { known = known, xcodebuild_name = platform, version = version }
+  if known ~= nil then
+    found.sdk_version, found.runtime = platform_match(matches, runtimes, known)
+    if version ~= nil then
+      found.too_new = found.sdk_version ~= nil and util.version_is_newer(version, found.sdk_version)
+      found.runtime = not found.too_new and find_runtime(runtimes, known, version) or nil
+    end
   end
-  if command.with_progress(download, "Downloading " .. name, this_step(steps), { pty = true }) ~= 0 then
-    error("Failed to download " .. failed .. ".", 0)
+  local shown_version = version or found.sdk_version
+  found.name = (known and known.name or platform) .. (shown_version and (" " .. shown_version) or "") .. " Simulator"
+  return found
+end
+
+-- The package a Device Support update comes in. xcodebuild downloads it to
+-- the user's Library, where it reports whether what it holds is installed.
+local device_support_package = "XcodeSystemResources.pkg"
+
+local function is_device_support(component)
+  return component:lower() == "devicesupport"
+end
+
+-- Asks xcodebuild about a component. Raises an error if it can't.
+local function query_component(developer_dir, component)
+  local words = show_component(component)
+  local ok, details = pcall(query, developer_dir, words)
+  if ok then
+    return details
+  end
+  -- xcodebuild crashes when a Device Support update isn't downloaded yet,
+  -- naming the package it can't find.
+  if is_device_support(component) then
+    local ran, _, output = pcall(command.result, with_developer_dir(developer_dir, words), { timeout = 60 })
+    if ran and output:find(device_support_package, 1, true) then
+      return { status = "not installed" }
+    end
+  end
+  error(details, 0)
+end
+
+-- Whether a status from xcodebuild means a Device Support update is downloaded
+-- but not installed.
+local function component_downloaded(status)
+  return tostring(status or ""):lower():match("^downloaded and will install") ~= nil
+end
+
+-- Whether a status from xcodebuild means a component is installed, or nil if
+-- it doesn't say. The Metal Toolchain is "installed",
+-- "installedUpdateAvailable" or "uninstalled". Device Support is "Up-to-date",
+-- or has "No updates" for this Xcode.
+local function component_installed(status)
+  if component_downloaded(status) then
+    return false
+  end
+  status = tostring(status or ""):lower()
+  if
+    status:match("^installed")
+    or status == "no updates"
+    or status == "nothing to download"
+    or status == "up-to-date"
+  then
+    return true
+  end
+  if
+    status == "uninstalled"
+    or status == "not installed"
+    or status:match("^downloading")
+    or status:match("^download failed")
+  then
+    return false
+  end
+  return nil
+end
+
+-- Returns whether a component is installed, the build this Xcode uses, which
+-- xcodebuild reports even before it is downloaded, and whether it is
+-- downloaded but not installed.
+local function component_status(developer_dir, component)
+  local ok, details = pcall(query_component, developer_dir, component)
+  if not ok then
+    return false, nil, false
+  end
+  return component_installed(details.status) == true, details.buildVersion, component_downloaded(details.status)
+end
+
+function install.extras_count(options)
+  return #option_list(options.platforms) + #option_list(options.components)
+end
+
+-- The requested components, with Device Support last: it may need a password,
+-- which shouldn't keep the others from being installed.
+local function requested_components(options)
+  local result, last = {}, {}
+  for _, component in ipairs(option_list(options.components)) do
+    table.insert(is_device_support(component) and last or result, component)
+  end
+  for _, component in ipairs(last) do
+    table.insert(result, component)
+  end
+  return result
+end
+
+-- The requested platforms and components as one line, such as
+-- "iOS iOS@26.0, metalToolchain".
+function install.requested_extras(options)
+  return table.concat(option_list(options.platforms), " ") .. ", " .. table.concat(option_list(options.components), " ")
+end
+
+-- Raises an error if a requested platform is one the plugin can't check.
+function install.require_known_platforms(options)
+  for _, entry in ipairs(option_list(options.platforms)) do
+    local known, platform = parse_platform(entry)
+    if known == nil then
+      error(
+        "`" .. platform .. "` is not a known platform.\nSet `platforms` to `iOS`, `tvOS`, `visionOS` or `watchOS`.",
+        0
+      )
+    end
   end
 end
 
-local function download_extras(developer_dir, options, version, build, steps)
-  for _, entry in ipairs(option_list(options.platforms)) do
-    -- "iOS" is the runtime that matches this Xcode; "iOS@26.0" is an exact
-    -- older version, for testing on it.
-    local known, platform, runtime_version = parse_platform(entry)
-    local display = known and known.name or platform
-    local name, installed_build
-    if runtime_version ~= nil then
-      name = display .. " " .. runtime_version .. " Simulator"
-      if known ~= nil then
-        local sdk_version = platform_status(developer_dir, known)
-        if sdk_version ~= nil and version_is_newer(runtime_version, sdk_version) then
-          error(
-            "Cannot use "
-              .. name
-              .. " with Xcode "
-              .. version
-              .. " ("
-              .. build
-              .. "), whose latest supported version is "
-              .. display
-              .. " "
-              .. sdk_version
-              .. ".",
-            0
-          )
-        end
-        installed_build = runtime_build_for_version(developer_dir, known, runtime_version)
-      end
-    else
-      name = display .. " Simulator"
-      if known ~= nil then
-        local sdk_version
-        sdk_version, installed_build = platform_status(developer_dir, known)
-        name = display .. (sdk_version and (" " .. sdk_version) or "") .. " Simulator"
-      end
+function install.developer_dir_build(developer_dir)
+  local bundle_path = developer_dir:match("^(.*%.app)/Contents/Developer$")
+  return (bundle_path and bundle_build(bundle_path)) or "unknown"
+end
+
+-- Returns the names of requested platforms and components that are not
+-- installed, or are newer than this Xcode supports (so PostInstall reports
+-- why), and the paths of those that are, or nil if Apple's tools don't say
+-- where they all are. Raises an error if it can't tell what is installed, so
+-- nothing is downloaded on a guess.
+function install.missing_extras(developer_dir, options, version)
+  local function cannot_tell(words)
+    local shown = table.concat(words, " "):gsub("^/usr/bin/", "")
+    error(
+      "Failed to check what is installed for Xcode "
+        .. version
+        .. " ("
+        .. install.developer_dir_build(developer_dir)
+        .. ").\nTo see why, run `mise exec xcode@"
+        .. version
+        .. " -- "
+        .. shown
+        .. "`.",
+      0
+    )
+  end
+
+  local function ask(words, component)
+    local ok, result = pcall(component and query_component or query, developer_dir, component or words)
+    if not ok then
+      cannot_tell(words)
     end
-    if installed_build ~= nil then
-      say(next_step(steps) .. name .. " is already installed (" .. installed_build .. ")")
+    return result
+  end
+
+  local missing, paths, all_found = {}, {}, true
+  local function found_at(path)
+    if type(path) == "string" and path ~= "" then
+      table.insert(paths, path)
     else
-      say(next_step(steps) .. "Downloading " .. name)
-      local words = { "-downloadPlatform", platform }
-      if runtime_version ~= nil then
-        table.insert(words, "-buildVersion")
-        table.insert(words, runtime_version)
-      end
-      download_with_xcodebuild(developer_dir, words, name, name, steps)
-      say(this_step(steps) .. "Installed " .. name)
+      all_found = false
     end
   end
 
-  for _, component in ipairs(option_list(options.components)) do
+  local requested_platforms = option_list(options.platforms)
+  if #requested_platforms > 0 then
+    local matches, runtimes = ask(match_runtimes), ask(list_runtimes)
+    for _, entry in ipairs(requested_platforms) do
+      local platform = find_platform(entry, matches, runtimes)
+      if platform.runtime ~= nil then
+        found_at(platform.runtime.path)
+      else
+        table.insert(missing, platform.name)
+      end
+    end
+  end
+
+  for _, component in ipairs(requested_components(options)) do
+    local words = show_component(component)
+    local details = ask(words, component)
+    local installed = component_installed(details.status)
+    if installed == nil then
+      cannot_tell(words)
+    elseif not installed then
+      table.insert(missing, components[component:lower()] or component)
+    elseif not is_device_support(component) then
+      -- Device Support becomes part of macOS, so it has no path to report.
+      found_at(details.assetPath)
+    end
+  end
+
+  return missing, all_found and paths or nil
+end
+
+-- Runs an xcodebuild download in a pseudo-terminal so it reports progress, and
+-- returns whether it succeeded.
+local function run_xcodebuild_download(developer_dir, words, name, steps, variable)
+  local download = { system.xcodebuild }
+  for _, word in ipairs(words) do
+    table.insert(download, word)
+  end
+  download = with_developer_dir(developer_dir, download, variable)
+  return command.with_progress(download, "Downloading " .. name, this_step(steps), { pty = true }) == 0
+end
+
+-- xcodebuild prints why above.
+local function download_failed(name)
+  return "Failed to download " .. name .. ".\nRun `mise install` to try again."
+end
+
+local function device_support_failed(version, build)
+  return "Failed to install Device Support for Xcode " .. version .. " (" .. build .. ")"
+end
+
+-- Raises an error that says what to run, if a Device Support update can't be
+-- installed because there is no one to ask for the password it needs.
+function install.require_device_support_administrator(developer_dir, version)
+  require_administrator(device_support_failed(version, install.developer_dir_build(developer_dir)))
+end
+
+-- Installs a Device Support update after xcodebuild downloads it. xcodebuild
+-- can install it too, but as an administrator it uses root's Library, so it
+-- would download the update again and still report it as missing to the user.
+local function install_device_support(developer_dir, version, build, step)
+  local failed = device_support_failed(version, build)
+  local installed, _, downloaded = component_status(developer_dir, "deviceSupport")
+  if installed then
+    -- This Mac already has what the update holds.
+    return
+  elseif not downloaded then
+    error(failed .. ".\nRun `mise install` to try again.", 0)
+  end
+  -- xcodebuild uses the home folder of the account, whatever HOME is.
+  local account = trim(command.output({ system.id, "-P" }, { timeout = 10 }))
+  local package = account:match("([^:]*):[^:]*$")
+    .. "/Library/Developer/Packages/"
+    .. build
+    .. "/"
+    .. device_support_package
+  run_as_administrator(
+    { { system.installer, "-pkg", package, "-target", "/" } },
+    step,
+    "Installing Device Support",
+    failed,
+    "Installing Device Support"
+  )
+end
+
+-- Downloads and installs a platform that find_platform says is missing.
+local function download_platform(developer_dir, platform, version, build, steps)
+  local xcode_name = "Xcode " .. version .. " (" .. build .. ")"
+  if platform.too_new then
+    error(
+      "Cannot use "
+        .. platform.name
+        .. " with "
+        .. xcode_name
+        .. ", whose latest supported version is "
+        .. platform.known.name
+        .. " "
+        .. platform.sdk_version
+        .. ".",
+      0
+    )
+  end
+
+  local words, help = { "-downloadPlatform", platform.xcodebuild_name }, {}
+  if platform.version ~= nil then
+    words = { "-downloadPlatform", platform.xcodebuild_name, "-buildVersion", platform.version }
+    if platform.known ~= nil then
+      help = simulators.look_up(platform.known.sdk, platform.xcodebuild_name, platform.version, version) or help
+    end
+  end
+  if help.needs ~= nil then
+    error(
+      "Cannot install "
+        .. platform.name
+        .. " with "
+        .. xcode_name
+        .. ": it needs "
+        .. help.needs
+        .. ".\nChange its version in `platforms`.",
+      0
+    )
+  end
+
+  say(next_step(steps) .. "Downloading " .. platform.name)
+  local downloaded = run_xcodebuild_download(developer_dir, help.words or words, platform.name, steps, help.variable)
+  if help.folder ~= nil then
+    simulators.remove(help.folder)
+  end
+  if not downloaded then
+    error(download_failed(platform.name), 0)
+  end
+  say(this_step(steps) .. "Installed " .. platform.name)
+end
+
+local function download_extras(developer_dir, options, version, build, steps)
+  -- When Apple's tools can't say what is installed, xcodebuild decides whether
+  -- there is anything to download.
+  local function ask(words)
+    local ok, result = pcall(query, developer_dir, words)
+    return ok and result or {}
+  end
+
+  for _, entry in ipairs(option_list(options.platforms)) do
+    local platform = find_platform(entry, ask(match_runtimes), ask(list_runtimes))
+    if platform.runtime ~= nil then
+      say(next_step(steps) .. platform.name .. " is already installed (" .. platform.runtime.build .. ")")
+    else
+      download_platform(developer_dir, platform, version, build, steps)
+    end
+  end
+
+  for _, component in ipairs(requested_components(options)) do
     local name = components[component:lower()] or component
-    local installed, component_build = component_status(developer_dir, component)
+    local installed, component_build, downloaded = component_status(developer_dir, component)
     local build_note = component_build and (" (" .. component_build .. ")") or ""
     if installed then
       say(next_step(steps) .. name .. " is already installed" .. build_note)
     else
-      say(next_step(steps) .. "Downloading " .. name .. build_note)
-      download_with_xcodebuild(developer_dir, { "-downloadComponent", component }, name, name .. build_note, steps)
-      say(this_step(steps) .. "Installed " .. name .. build_note)
+      local step = next_step(steps)
+      if not downloaded then
+        say(step .. "Downloading " .. name .. build_note)
+        if not run_xcodebuild_download(developer_dir, { "-downloadComponent", component }, name, steps) then
+          error(download_failed(name .. build_note), 0)
+        end
+      end
+      if is_device_support(component) then
+        install_device_support(developer_dir, version, build, step)
+      end
+      say(step .. "Installed " .. name .. build_note)
     end
   end
+end
+
+-- The Xcodes made ready so far. mise runs PreInstall and PostInstall of a new
+-- install in one Lua state, so PostInstall can tell that PreInstall did this.
+local prepared = {}
+
+function install.is_prepared(developer_dir)
+  return prepared[developer_dir] == true
 end
 
 -- Makes an installed Xcode ready to use from the command line.
@@ -688,6 +922,7 @@ function install.prepare(developer_dir, options, version, build, steps, setup_co
     mark_install_checked(bundle_path)
   end
   download_extras(developer_dir, options, version, build, steps)
+  prepared[developer_dir] = true
 end
 
 return install

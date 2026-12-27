@@ -42,3 +42,15 @@ test("points DEVELOPER_DIR at nothing until the folder is linked, so no other Xc
     { { key = "DEVELOPER_DIR", value = folder .. "/Xcode-not-installed" } }
   )
 end)
+
+test("only links the folder when install = false", function()
+  local w = world()
+  w.apps["/Applications/Xcode-27.2.0.app"].components = { metalToolchain = { build = "17C48" } }
+
+  w:hook("PostInstall", {
+    sdkInfo = { xcode = { version = "27.2.0", path = folder } },
+    options = { install = false, components = { "metalToolchain" } },
+  })
+
+  check.lines(w.transcript, { "$ ln -s " .. developer_dir .. " " .. folder })
+end)

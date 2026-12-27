@@ -57,7 +57,7 @@ function command.succeeds(words, options)
 end
 
 -- Runs a command and returns its exit code and everything it printed,
--- including errors, without raising one.
+-- including errors, without raising one unless it takes longer than `timeout`.
 function command.result(words, options)
   local output = cmd.exec(
     "if ("
@@ -65,7 +65,7 @@ function command.result(words, options)
       .. ") 2>&1; then code=0; else code=$?; fi; printf '\\n"
       .. exit_marker
       .. '%s\' "$code"',
-    {}
+    options ~= nil and options.timeout and { timeout = options.timeout } or {}
   )
   local code = tonumber(output:match(exit_marker .. "(%d+)%s*$"))
   return code, util.trim((output:gsub(exit_marker .. "%d+%s*$", "")))

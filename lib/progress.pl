@@ -57,6 +57,9 @@ my @chatter = (
     qr/^Updating\.\.\.$/,
     qr/Found existing archive/,
     qr/Writing error result bundle/,
+    qr/^installer: Package name is /,
+    qr/^installer: (?:Installing|Upgrading) at base path /,
+    qr/^installer: The (?:install|upgrade) was successful\./,
 );
 
 # Bytes in each size unit the tools print.
