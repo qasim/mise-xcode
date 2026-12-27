@@ -48,19 +48,28 @@ local function macos_version()
   return ok and util.trim(version) or nil
 end
 
+local function file_url(path)
+  return "file://"
+    .. path:gsub("[^%w/%._~-]", function(character)
+      return string.format("%%%02X", character:byte())
+    end)
+end
+
 -- Looks up a simulator in Apple's list before xcodebuild downloads it, by SDK
--- name and version or build. Returns nil when there is nothing to add to what
--- xcodebuild does by itself, including when the list can't be read. Else
--- returns either:
+-- name, -downloadPlatform name, and version or build. Returns nil when there is
+-- nothing to add to what xcodebuild does by itself, including when the list
+-- can't be read. Else returns either:
 --
---   needs   what it needs, such as "Xcode 26 or earlier", which this Mac isn't
+--   needs     what it needs, such as "Xcode 26 or earlier", which this Mac
+--             isn't
 --
 -- or how to download it:
 --
---   build   its build, which no other simulator has
---   list    a copy of Apple's list in which this Xcode finds it
---   folder  a folder to remove afterwards
-function simulators.look_up(sdk, version, xcode_version)
+--   words     xcodebuild's arguments, with the build no other simulator has
+--   variable  the environment variable that has xcodebuild read a copy of the
+--             list in which it finds the simulator
+--   folder    a folder to remove afterwards
+function simulators.look_up(sdk, platform, version, xcode_version)
   local xcode_number = tostring(xcode_version):match("^[%d%.]+")
   if (tonumber(tostring(xcode_version):match("^%d+")) or 0) < first_strict_xcode then
     return nil
@@ -97,7 +106,12 @@ function simulators.look_up(sdk, version, xcode_version)
       '["arm64","x86_64"]',
       path,
     }, { timeout = 10 })
-    return { build = entry.simulatorVersion.buildUpdate, list = path, folder = folder }
+    local build = entry.simulatorVersion.buildUpdate
+    return {
+      words = { "-downloadPlatform", platform, "-buildVersion", build, "-architectureVariant", "universal" },
+      variable = "DVTDownloadableIndex=" .. file_url(path),
+      folder = folder,
+    }
   end)
 
   found = ok and found or nil
@@ -105,17 +119,6 @@ function simulators.look_up(sdk, version, xcode_version)
     simulators.remove(folder)
   end
   return found
-end
-
--- Returns the arguments that make xcodebuild download what look_up found, and
--- the environment variable that has it read the copy of the list.
-function simulators.download(platform, found)
-  local url = "file://"
-    .. found.list:gsub("[^%w/%._~-]", function(character)
-      return string.format("%%%02X", character:byte())
-    end)
-  return { "-downloadPlatform", platform, "-buildVersion", found.build, "-architectureVariant", "universal" },
-    "DVTDownloadableIndex=" .. url
 end
 
 function simulators.remove(folder)

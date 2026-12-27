@@ -78,6 +78,18 @@ test("downloads the simulator that matches Xcode's SDK", function()
   })
 end)
 
+test("downloads a simulator when simctl can't list the ones installed", function()
+  local w = world({ prints = { ["simctl runtime list"] = false } })
+
+  w:hook("PreInstall", { version = "27.2.0", options = { platforms = { "iOS" } } })
+
+  check.lines(w.transcript, {
+    "> (1/1) Downloading iOS 27.2 Simulator",
+    "$ xcodebuild -downloadPlatform iOS",
+    "> (1/1) Installed iOS 27.2 Simulator",
+  })
+end)
+
 test("skips a simulator that's already installed", function()
   local w = world({ runtimes = { { platform = "iOS", version = "27.2", build = "23C54" } } })
 

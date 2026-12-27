@@ -521,14 +521,6 @@ local function find_runtime(runtimes, known, version)
   return nil
 end
 
--- Returns the build of the ready runtime with this version or build, or nil.
-local function runtime_build_for_version(developer_dir, known, version)
-  local ok, runtime = pcall(function()
-    return find_runtime(query(developer_dir, list_runtimes), known, version)
-  end)
-  return ok and runtime and runtime.build or nil
-end
-
 local components = {
   metaltoolchain = "Metal Toolchain",
   devicesupport = "Device Support",
@@ -550,18 +542,38 @@ local function platform_match(matches, runtimes, known)
   return nil, nil
 end
 
--- Returns the SDK version this Xcode has for a platform, and the build of the
--- simulator runtime it would use if that is installed. simctl names a runtime
--- for every SDK even when it is missing, so the build is checked against the
--- installed runtimes.
-local function platform_status(developer_dir, known)
-  local ok, sdk_version, runtime = pcall(function()
-    return platform_match(query(developer_dir, match_runtimes), query(developer_dir, list_runtimes), known)
-  end)
-  if not ok then
-    return nil, nil
+-- Splits a platform entry such as "iOS" or "iOS@26.0" into the platform's
+-- details (nil for a name the plugin does not know, which is passed to
+-- xcodebuild as given), its -downloadPlatform name and the exact version
+-- asked for, if any.
+local function parse_platform(entry)
+  local platform, runtime_version = entry:match("^([^@]+)@(.+)$")
+  platform = platform or entry
+  return platforms[platform:lower()], platform, runtime_version
+end
+
+-- Returns what a platform entry asks for, given what Apple's tools list:
+--
+--   known            the platform's details, or nil for an unknown name
+--   xcodebuild_name  its -downloadPlatform name
+--   version          the exact version asked for, or nil
+--   name             such as "iOS 26.0 Simulator"
+--   sdk_version      the version this Xcode has for the platform
+--   too_new          whether the version asked for is newer than that
+--   runtime          the installed simulator, or nil
+local function find_platform(entry, matches, runtimes)
+  local known, platform, version = parse_platform(entry)
+  local found = { known = known, xcodebuild_name = platform, version = version }
+  if known ~= nil then
+    found.sdk_version, found.runtime = platform_match(matches, runtimes, known)
+    if version ~= nil then
+      found.too_new = found.sdk_version ~= nil and util.version_is_newer(version, found.sdk_version)
+      found.runtime = not found.too_new and find_runtime(runtimes, known, version) or nil
+    end
   end
-  return sdk_version, runtime and runtime.build
+  local shown_version = version or found.sdk_version
+  found.name = (known and known.name or platform) .. (shown_version and (" " .. shown_version) or "") .. " Simulator"
+  return found
 end
 
 -- The package a Device Support update comes in. xcodebuild downloads it to
@@ -658,16 +670,6 @@ function install.requested_extras(options)
   return table.concat(option_list(options.platforms), " ") .. ", " .. table.concat(option_list(options.components), " ")
 end
 
--- Splits a platform entry such as "iOS" or "iOS@26.0" into the platform's
--- details (nil for a name the plugin does not know, which is passed to
--- xcodebuild as given), its -downloadPlatform name and the exact version
--- asked for, if any.
-local function parse_platform(entry)
-  local platform, runtime_version = entry:match("^([^@]+)@(.+)$")
-  platform = platform or entry
-  return platforms[platform:lower()], platform, runtime_version
-end
-
 -- Raises an error if a requested platform is one the plugin can't check.
 function install.require_known_platforms(options)
   for _, entry in ipairs(option_list(options.platforms)) do
@@ -729,17 +731,11 @@ function install.missing_extras(developer_dir, options, version)
   if #requested_platforms > 0 then
     local matches, runtimes = ask(match_runtimes), ask(list_runtimes)
     for _, entry in ipairs(requested_platforms) do
-      local known, _, runtime_version = parse_platform(entry)
-      local sdk_version, runtime = platform_match(matches, runtimes, known)
-      if runtime_version ~= nil then
-        local too_new = sdk_version ~= nil and util.version_is_newer(runtime_version, sdk_version)
-        runtime = not too_new and find_runtime(runtimes, known, runtime_version) or nil
-      end
-      if runtime ~= nil then
-        found_at(runtime.path)
+      local platform = find_platform(entry, matches, runtimes)
+      if platform.runtime ~= nil then
+        found_at(platform.runtime.path)
       else
-        local shown_version = runtime_version or sdk_version
-        table.insert(missing, known.name .. (shown_version and (" " .. shown_version) or "") .. " Simulator")
+        table.insert(missing, platform.name)
       end
     end
   end
@@ -815,77 +811,69 @@ local function install_device_support(developer_dir, version, build, step)
   )
 end
 
-local function download_extras(developer_dir, options, version, build, steps)
-  for _, entry in ipairs(option_list(options.platforms)) do
-    -- "iOS" is the runtime that matches this Xcode; "iOS@26.0" is an exact
-    -- older version, for testing on it.
-    local known, platform, runtime_version = parse_platform(entry)
-    local display = known and known.name or platform
-    local name, installed_build
-    if runtime_version ~= nil then
-      name = display .. " " .. runtime_version .. " Simulator"
-      if known ~= nil then
-        local sdk_version = platform_status(developer_dir, known)
-        if sdk_version ~= nil and util.version_is_newer(runtime_version, sdk_version) then
-          error(
-            "Cannot use "
-              .. name
-              .. " with Xcode "
-              .. version
-              .. " ("
-              .. build
-              .. "), whose latest supported version is "
-              .. display
-              .. " "
-              .. sdk_version
-              .. ".",
-            0
-          )
-        end
-        installed_build = runtime_build_for_version(developer_dir, known, runtime_version)
-      end
-    else
-      name = display .. " Simulator"
-      if known ~= nil then
-        local sdk_version
-        sdk_version, installed_build = platform_status(developer_dir, known)
-        name = display .. (sdk_version and (" " .. sdk_version) or "") .. " Simulator"
-      end
+-- Downloads and installs a platform that find_platform says is missing.
+local function download_platform(developer_dir, platform, version, build, steps)
+  local xcode_name = "Xcode " .. version .. " (" .. build .. ")"
+  if platform.too_new then
+    error(
+      "Cannot use "
+        .. platform.name
+        .. " with "
+        .. xcode_name
+        .. ", whose latest supported version is "
+        .. platform.known.name
+        .. " "
+        .. platform.sdk_version
+        .. ".",
+      0
+    )
+  end
+
+  local words, help = { "-downloadPlatform", platform.xcodebuild_name }, {}
+  if platform.version ~= nil then
+    words = { "-downloadPlatform", platform.xcodebuild_name, "-buildVersion", platform.version }
+    if platform.known ~= nil then
+      help = simulators.look_up(platform.known.sdk, platform.xcodebuild_name, platform.version, version) or help
     end
-    if installed_build ~= nil then
-      say(next_step(steps) .. name .. " is already installed (" .. installed_build .. ")")
+  end
+  if help.needs ~= nil then
+    error(
+      "Cannot install "
+        .. platform.name
+        .. " with "
+        .. xcode_name
+        .. ": it needs "
+        .. help.needs
+        .. ".\nChange its version in `platforms`.",
+      0
+    )
+  end
+
+  say(next_step(steps) .. "Downloading " .. platform.name)
+  local downloaded = run_xcodebuild_download(developer_dir, help.words or words, platform.name, steps, help.variable)
+  if help.folder ~= nil then
+    simulators.remove(help.folder)
+  end
+  if not downloaded then
+    error(download_failed(platform.name), 0)
+  end
+  say(this_step(steps) .. "Installed " .. platform.name)
+end
+
+local function download_extras(developer_dir, options, version, build, steps)
+  -- When Apple's tools can't say what is installed, xcodebuild decides whether
+  -- there is anything to download.
+  local function ask(words)
+    local ok, result = pcall(query, developer_dir, words)
+    return ok and result or {}
+  end
+
+  for _, entry in ipairs(option_list(options.platforms)) do
+    local platform = find_platform(entry, ask(match_runtimes), ask(list_runtimes))
+    if platform.runtime ~= nil then
+      say(next_step(steps) .. platform.name .. " is already installed (" .. platform.runtime.build .. ")")
     else
-      local found = known and runtime_version and simulators.look_up(known.sdk, runtime_version, version)
-      if found and found.needs then
-        error(
-          "Cannot install "
-            .. name
-            .. " with Xcode "
-            .. version
-            .. " ("
-            .. build
-            .. "): it needs "
-            .. found.needs
-            .. ".\nChange its version in `platforms`.",
-          0
-        )
-      end
-      say(next_step(steps) .. "Downloading " .. name)
-      local words, variable = { "-downloadPlatform", platform }, nil
-      if found then
-        words, variable = simulators.download(platform, found)
-      elseif runtime_version ~= nil then
-        table.insert(words, "-buildVersion")
-        table.insert(words, runtime_version)
-      end
-      local downloaded = run_xcodebuild_download(developer_dir, words, name, steps, variable)
-      if found then
-        simulators.remove(found.folder)
-      end
-      if not downloaded then
-        error(download_failed(name), 0)
-      end
-      say(this_step(steps) .. "Installed " .. name)
+      download_platform(developer_dir, platform, version, build, steps)
     end
   end
 
