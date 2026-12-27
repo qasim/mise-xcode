@@ -1,4 +1,5 @@
 local install = require("install")
+local saved_check = require("saved_check")
 local xcode = require("xcode")
 
 function PLUGIN:MiseInstallSatisfied(ctx)
@@ -16,15 +17,26 @@ function PLUGIN:MiseInstallSatisfied(ctx)
     return { satisfied = false, reason = "Xcode installation is not linked" }
   end
 
+  local requested = install.requested_extras(options)
+  if saved_check.holds(ctx.version, developer_dir, requested) then
+    return { satisfied = true }
+  end
+
   -- When this hook fails, mise shows why as a warning and keeps the install.
   install.require_known_platforms(options)
-  local ok, missing = pcall(install.missing_extras, developer_dir, options, ctx.version)
+  local ok, missing, paths = pcall(install.missing_extras, developer_dir, options, ctx.version)
   if not ok then
     -- The tools of an Xcode that isn't set up yet fail. PostInstall sets it up.
     if install.needs_setup(developer_dir) then
       return { satisfied = false, reason = "Xcode is not set up" }
     end
     error(missing, 0)
+  end
+  if #missing == 1 and missing[1] == "Device Support" then
+    -- Apple can publish an update for an Xcode that was complete until then.
+    -- Failing here warns about it, where a repair that can't ask for the
+    -- password would stop every `mise exec`.
+    install.require_device_support_administrator(developer_dir, ctx.version)
   end
   if #missing > 0 then
     return {
@@ -33,5 +45,8 @@ function PLUGIN:MiseInstallSatisfied(ctx)
     }
   end
 
+  if paths ~= nil then
+    saved_check.save(ctx.version, developer_dir, requested, paths)
+  end
   return { satisfied = true }
 end

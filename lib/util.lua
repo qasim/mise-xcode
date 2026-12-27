@@ -20,4 +20,17 @@ function util.split_lines(value)
   return lines
 end
 
+-- mise's cache folder, which `mise cache clear` empties.
+function util.cache_dir()
+  local cache = os.getenv("MISE_CACHE_DIR")
+  if cache ~= nil and cache ~= "" then
+    return cache
+  end
+  local xdg = os.getenv("XDG_CACHE_HOME")
+  if xdg == nil or xdg == "" then
+    xdg = (os.getenv("HOME") or "") .. "/Library/Caches"
+  end
+  return xdg .. "/mise"
+end
+
 return util

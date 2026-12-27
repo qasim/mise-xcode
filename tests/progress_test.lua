@@ -47,3 +47,17 @@ check.test("waits for success even when the package bar reaches 100%", function(
     }
   )
 end)
+
+check.test("shows only the installer's errors, as the plugin says the rest", function()
+  check.lines(
+    packages(
+      "installer: Package name is Xcode System Resources\n"
+        .. "installer: Upgrading at base path /\n"
+        .. "installer: The upgrade was successful.\n"
+        .. "installer: Installing at base path /\n"
+        .. "installer: The install was successful.\n"
+        .. "installer: The install failed (The Installer encountered an error.)\n"
+    ),
+    { "mise [xcode] (3/3) installer: The install failed (The Installer encountered an error.)" }
+  )
+end)
