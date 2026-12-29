@@ -181,6 +181,8 @@ function mac.new(description)
   description = description or {}
   local world = setmetatable({
     transcript = {},
+    -- Count cmd.exec calls including read-only queries omitted from the transcript.
+    exec_count = 0,
     apps = {},
     paths = {},
     archives = {},
@@ -982,6 +984,7 @@ function World:install()
   package.preload.cmd = function()
     local cmd = {}
     function cmd.exec(command)
+      world.exec_count = world.exec_count + 1
       local output, code = world:run(command, {})
       if code ~= 0 then
         error("command failed with " .. code .. ": " .. command, 0)

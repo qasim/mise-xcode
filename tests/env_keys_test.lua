@@ -14,6 +14,7 @@ test("selects the Xcode the plugin linked when installing", function()
   })
 
   check.equal(world:hook("EnvKeys", { path = install_path }), { { key = "DEVELOPER_DIR", value = developer_dir } })
+  check.equal(world.exec_count <= 1, true, "EnvKeys ran " .. world.exec_count .. " commands to read one link")
 end)
 
 -- `mise link xcode@27.2.0 /Applications/Xcode.app` links the app itself, and

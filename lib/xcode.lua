@@ -299,8 +299,14 @@ end
 -- it, DEVELOPER_DIR points at nothing, so Apple's tools fail instead of using
 -- another Xcode.
 function xcode.developer_dir_for_install(path)
+  -- Shell activation runs EnvKeys. A successful readlink already proves
+  -- this is a link, so only start a second shell if readlink failed.
+  local target = symlink_target(path)
+  if target ~= nil then
+    return target
+  end
   if path_is_symlink(path) then
-    return symlink_target(path) or path
+    return path
   end
   return path .. "/Xcode-not-installed"
 end
